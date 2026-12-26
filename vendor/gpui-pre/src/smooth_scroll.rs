@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 const DURATION_DIVISOR: f64 = 60.0;
-const RAMP_START_PX: f64 = 120.0;
-const RAMP_END_PX: f64 = 480.0;
-const MIN_FRAMES: f64 = 6.0;
-const MAX_FRAMES: f64 = 12.0;
+const RAMP_START_PX: f64 = 96.0;
+const RAMP_END_PX: f64 = 600.0;
+const MIN_FRAMES: f64 = 12.0;
+const MAX_FRAMES: f64 = 18.0;
+const INITIAL_SLOPE: f64 = 1.6;
 const EPSILON: f64 = 0.01;
-const WHEEL_PIXELS_PER_LINE: f32 = 40.0;
+const WHEEL_PIXELS_PER_LINE: f32 = 32.0;
 
 /// Turns animated wheel scrolling on or off for every scroll container of the app.
 /// Off by default. Only wheel notches (`ScrollDelta::Lines`) are animated; precise
@@ -57,14 +58,15 @@ struct EaseInOut {
 }
 
 impl EaseInOut {
-    const X2: f64 = 0.58;
+    const X1: f64 = 0.25;
+    const X2: f64 = 0.35;
     const Y2: f64 = 1.0;
 
     fn with_initial_slope(slope: f64) -> Self {
-        let slope = slope.clamp(-1000.0, 1000.0);
+        let slope = slope.clamp(-4.0, 4.0);
         Self {
-            x1: 0.42,
-            y1: slope * 0.42,
+            x1: Self::X1,
+            y1: slope * Self::X1,
         }
     }
 
@@ -151,7 +153,7 @@ impl WheelCurve {
             target: delta,
             last_retarget: 0.0,
             total: wheel_segment_duration(max_dimension(delta)),
-            ease: EaseInOut::with_initial_slope(0.0),
+            ease: EaseInOut::with_initial_slope(INITIAL_SLOPE),
         }
     }
 
@@ -227,7 +229,7 @@ impl WheelCurve {
             self.target = new_target;
             self.last_retarget = t;
             self.total = t + wheel_segment_duration(max_dimension(delta));
-            self.ease = EaseInOut::with_initial_slope(0.0);
+            self.ease = EaseInOut::with_initial_slope(INITIAL_SLOPE);
             return;
         }
         let current = self.value_at(t);
@@ -363,48 +365,50 @@ mod tests {
     }
 
     #[test]
-    fn a_notch_is_one_hundred_twenty_dips_at_any_zoom() {
-        assert_eq!(wheel_line_delta(point(0., 3.), 1.0), point(px(0.), px(120.)));
-        assert_eq!(wheel_line_delta(point(0., -3.), 1.5), point(px(0.), px(-80.)));
-        assert_eq!(wheel_line_delta(point(3., 0.), 0.0), point(px(120.), px(0.)));
+    fn a_notch_is_ninety_six_dips_at_any_zoom() {
+        assert_eq!(wheel_line_delta(point(0., 3.), 1.0), point(px(0.), px(96.)));
+        assert_eq!(wheel_line_delta(point(0., -3.), 1.5), point(px(0.), px(-64.)));
+        assert_eq!(wheel_line_delta(point(3., 0.), 0.0), point(px(96.), px(0.)));
     }
 
     #[test]
     fn segment_duration_follows_the_inverse_delta_ramp() {
-        assert!((wheel_segment_duration(60.0) - 0.2).abs() < 1e-9);
-        assert!((wheel_segment_duration(120.0) - 0.2).abs() < 1e-9);
-        assert!((wheel_segment_duration(300.0) - 0.15).abs() < 1e-9);
-        assert!((wheel_segment_duration(-480.0) - 0.1).abs() < 1e-9);
-        assert!((wheel_segment_duration(2000.0) - 0.1).abs() < 1e-9);
+        assert!((wheel_segment_duration(48.0) - 0.3).abs() < 1e-9);
+        assert!((wheel_segment_duration(96.0) - 0.3).abs() < 1e-9);
+        assert!((wheel_segment_duration(348.0) - 0.25).abs() < 1e-9);
+        assert!((wheel_segment_duration(-600.0) - 0.2).abs() < 1e-9);
+        assert!((wheel_segment_duration(2000.0) - 0.2).abs() < 1e-9);
     }
 
     #[test]
-    fn one_notch_eases_in_and_out_over_two_hundred_ms() {
+    fn one_notch_eases_out_smoothly_over_three_hundred_ms() {
         let t0 = Instant::now();
-        let c = WheelCurve::new(point(px(0.), px(60.)), t0);
+        let c = WheelCurve::new(point(px(0.), px(96.)), t0);
         assert_eq!(c.value(t0).y, px(0.));
-        let quarter = f32::from(c.value(at(t0, 50)).y);
-        let half = f32::from(c.value(at(t0, 100)).y);
-        assert!(quarter > 3.0 && quarter < 15.0, "{quarter}");
-        assert!((half - 30.0).abs() < 1.0, "{half}");
-        assert!(!c.done(at(t0, 199)));
-        assert!(c.done(at(t0, 200)));
-        assert_eq!(c.value(at(t0, 250)).y, px(60.));
+        let early = f32::from(c.value(at(t0, 50)).y);
+        let half = f32::from(c.value(at(t0, 150)).y);
+        let late = f32::from(c.value(at(t0, 250)).y);
+        assert!(early > 15.0 && early < 45.0, "{early}");
+        assert!(half > early && half < late, "{early} {half} {late}");
+        assert!(late > 80.0 && late < 96.0, "{late}");
+        assert!(!c.done(at(t0, 299)));
+        assert!(c.done(at(t0, 300)));
+        assert_eq!(c.value(at(t0, 350)).y, px(96.));
     }
 
     #[test]
     fn a_second_notch_keeps_the_velocity_and_extends_the_target() {
         let t0 = Instant::now();
-        let mut c = WheelCurve::new(point(px(0.), px(60.)), t0);
+        let mut c = WheelCurve::new(point(px(0.), px(96.)), t0);
         let before = f32::from(c.value(at(t0, 80)).y);
         let v_before = f32::from(c.value(at(t0, 84)).y) - f32::from(c.value(at(t0, 76)).y);
-        c.add(point(px(0.), px(60.)), at(t0, 80));
+        c.add(point(px(0.), px(96.)), at(t0, 80));
         let after = f32::from(c.value(at(t0, 80)).y);
         assert!((before - after).abs() < 1e-3);
         let v_after = f32::from(c.value(at(t0, 84)).y) - f32::from(c.value(at(t0, 80)).y);
         assert!(v_after > 0.0 && (v_after * 2.0 - v_before).abs() < v_before * 0.5, "{v_before} {v_after}");
-        assert!(!c.done(at(t0, 200)));
-        assert_eq!(c.value(at(t0, 1000)).y, px(120.));
+        assert!(!c.done(at(t0, 250)));
+        assert_eq!(c.value(at(t0, 1000)).y, px(192.));
     }
 
     #[test]
@@ -446,11 +450,12 @@ mod tests {
     #[test]
     fn a_notch_after_the_end_starts_a_fresh_segment() {
         let t0 = Instant::now();
-        let mut c = WheelCurve::new(point(px(0.), px(-60.)), t0);
-        assert!(c.done(at(t0, 300)));
-        c.add(point(px(0.), px(-60.)), at(t0, 300));
-        assert_eq!(c.value(at(t0, 300)).y, px(-60.));
-        assert!((f32::from(c.value(at(t0, 400)).y) + 90.0).abs() < 1.0);
-        assert_eq!(c.value(at(t0, 600)).y, px(-120.));
+        let mut c = WheelCurve::new(point(px(0.), px(-96.)), t0);
+        assert!(c.done(at(t0, 350)));
+        c.add(point(px(0.), px(-96.)), at(t0, 350));
+        assert_eq!(c.value(at(t0, 350)).y, px(-96.));
+        let mid = f32::from(c.value(at(t0, 500)).y);
+        assert!(mid < -120.0 && mid > -192.0, "{mid}");
+        assert_eq!(c.value(at(t0, 700)).y, px(-192.));
     }
 }

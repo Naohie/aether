@@ -107,6 +107,7 @@ pub struct PhoenixApp {
     pub parity: crate::commands::ParityUi,
     pub view: phoenix_backend::state::view::ViewSlice,
     pub(crate) regions: Option<ui::region::Regions>,
+    pub(crate) particle_layer: Entity<ui::live_wallpaper::ParticleLayer>,
     _subs: Vec<Subscription>,
 }
 
@@ -131,6 +132,13 @@ impl PhoenixApp {
         };
         let window_focused = window.is_window_active();
         backend.set_activity(window_focused, false);
+        let prefs = ui::settings::load_prefs();
+        let particle_layer = cx.new(|_| {
+            ui::live_wallpaper::ParticleLayer::new(
+                prefs.local.live_wallpaper,
+                prefs.local.reduced_motion,
+            )
+        });
         Self {
             backend,
             window_focused,
@@ -178,9 +186,10 @@ impl PhoenixApp {
             parity: Default::default(),
             view: phoenix_backend::state::view::ViewSlice::new(utc_offset),
             settings: None,
-            prefs: ui::settings::load_prefs(),
+            prefs,
             login_ui: Default::default(),
             regions: None,
+            particle_layer,
             _subs: subs,
         }
     }

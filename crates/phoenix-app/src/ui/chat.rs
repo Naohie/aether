@@ -160,11 +160,12 @@ pub fn render(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixApp
                                 .on_mouse_down(gpui::MouseButton::Left, selection::on_down)
                                 .map(|d| match app.regions.as_ref() {
                                     Some(r) => d.child(r.messages()),
-                                    None => d.children(message_list_parts(entity.clone(), app.lists.message_list.clone())),
+                                    None => d
+                                        .children(message_list_parts(entity.clone(), app.lists.message_list.clone()))
+                                        .child(rows::load_when_visible(cx.entity()))
+                                        .children(scrollbar::auto_scrollbar(&app.lists.message_list, app.sel.channel.map_or(0, |c| c.0))),
                                 })
-                                .child(rows::load_when_visible(cx.entity()))
                                 .child(selection::listener(app.lists.message_list.clone()))
-                                .children(scrollbar::auto_scrollbar(&app.lists.message_list, app.sel.channel.map_or(0, |c| c.0)))
                                 .children(panels::new_messages_bar(app, cx))
                                 .children(panels::jump_bar(app, cx)),
                         )
@@ -244,7 +245,13 @@ fn message_list_parts(entity: Entity<PhoenixApp>, state: gpui::ListState) -> [An
 }
 
 pub(crate) fn message_list(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> AnyElement {
-    div().size_full().children(message_list_parts(cx.entity(), app.lists.message_list.clone())).into_any_element()
+    div()
+        .size_full()
+        .relative()
+        .children(message_list_parts(cx.entity(), app.lists.message_list.clone()))
+        .child(rows::load_when_visible(cx.entity()))
+        .children(scrollbar::auto_scrollbar(&app.lists.message_list, app.sel.channel.map_or(0, |c| c.0)))
+        .into_any_element()
 }
 
 fn row(entity: &Entity<PhoenixApp>, ix: usize, cx: &mut App) -> AnyElement {

@@ -1,4 +1,5 @@
 pub mod a11y;
+pub mod aether_motion;
 pub mod avatar;
 pub mod backdrop;
 pub mod bidi;

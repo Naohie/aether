@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["vendor/*"]
 
 [workspace.package]
-version = "0.1.0-beta.3.3"
+version = "0.1.1"
 edition = "2024"
 
 [profile.release]
@@ -40,7 +40,7 @@ opt-level = 2
 debug = false
 
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "5ca1e8fb8aa855d86c9828cbb6073ad9ab75bb0c" }
+gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-wgpu = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "5ca1e8fb8aa855d86c9828cbb6073ad9ab75bb0c" }
 gpui-base = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "5ca1e8fb8aa855d86c9828cbb6073ad9ab75bb0c" }
 gpui-pre-linux = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "5ca1e8fb8aa855d86c9828cbb6073ad9ab75bb0c" }

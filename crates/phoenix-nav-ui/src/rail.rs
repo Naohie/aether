@@ -494,8 +494,6 @@ pub fn right_tooltip_el(head: AnyElement, extra: Option<gpui::Div>, item_h: f32)
 }
 
 pub fn pill(key: u64, selected: bool, hover: bool, unread: bool) -> AnyElement {
-    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let base = *BASE.get_or_init(Instant::now);
     let target = if selected {
         40.
     } else if hover {
@@ -505,44 +503,14 @@ pub fn pill(key: u64, selected: bool, hover: bool, unread: bool) -> AnyElement {
     } else {
         0.
     };
-    let (from, to, at) = PILLS.with(|p| {
-        let mut p = p.borrow_mut();
-        let e = p.entry(key).or_insert((target, target, Instant::now()));
-        if e.1 != target {
-            *e = (e.1, target, Instant::now());
-        }
-        *e
-    });
-    let ms = phoenix_base::prefs::motion(220);
-    let reduced = phoenix_base::prefs::reduced_motion();
-    let elapsed = at.elapsed();
-    let bar: AnyElement = if !reduced && (from - to).abs() > 0.01 && elapsed < ms {
-        let rem = ms.saturating_sub(elapsed);
-        let done = elapsed.as_secs_f32() / ms.as_secs_f32().max(0.001);
-        let ease = phoenix_ui_kit::hover::cubic_bezier(
-            phoenix_ui_kit::hover::IOS_EASE.0,
-            phoenix_ui_kit::hover::IOS_EASE.1,
-            phoenix_ui_kit::hover::IOS_EASE.2,
-            phoenix_ui_kit::hover::IOS_EASE.3,
-        );
-        let start = at.saturating_duration_since(base).as_nanos() as u64;
-        div()
-            .w(z(4.))
-            .rounded_r(z(4.))
-            .bg(c(Palette::TEXT_HEADER))
-            .with_animation(
-                ElementId::NamedInteger("pill-anim".into(), key ^ start),
-                gpui::Animation::new(rem),
-                move |d, t| {
-                    let y = ease((done + (1.0 - done) * t).clamp(0.0, 1.0));
-                    d.h(z(from + (to - from) * y))
-                },
-            )
-            .into_any_element()
-    } else {
-        div().w(z(4.)).rounded_r(z(4.)).bg(c(Palette::TEXT_HEADER)).h(z(to)).into_any_element()
-    };
-    div().absolute().left_0().top_0().h_full().w(z(4.)).flex().items_center().child(bar).into_any_element()
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(z(4.))
+        .child(phoenix_ui_kit::aether_motion::rail_pill_bar(key, target, c(Palette::TEXT_HEADER)))
+        .into_any_element()
 }
 
 pub fn count(n: u32) -> Option<u32> {

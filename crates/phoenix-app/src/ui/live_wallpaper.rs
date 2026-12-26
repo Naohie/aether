@@ -15,17 +15,38 @@ const REZE_SNOW_COUNT: usize = 68;
 const REZE_SNOW_BOKEH_COUNT: usize = 16;
 const RAIN_COUNT: usize = 78;
 const RAIN_RIPPLE_COUNT: usize = 10;
-const FIREFLY_COUNT: usize = 34;
+const FIREFLY_COUNT: usize = 30;
+const FIREFLY_MOTE_COUNT: usize = 22;
 const STAR_COUNT: usize = 56;
 const SHOOTING_STAR_COUNT: usize = 5;
+const BUTTERFLY_COUNT: usize = 20;
+const BUTTERFLY_SPARKLE_COUNT: usize = 16;
 
 const REZE_DUSK_COLORS: [u32; 3] = [0xF9C6E8, 0xF6BCE5, 0xFBD4EF];
 const REZE_SNOW_COLORS: [u32; 3] = [0xEAF4FF, 0xD6EAFF, 0xC2E0FF];
 const RAIN_COLORS: [u32; 3] = [0xB8C7FF, 0x9BB5FF, 0xC4B5FD];
-const FIREFLY_COLORS: [u32; 4] = [0xC084FC, 0xE879F9, 0xFDE68A, 0xF5D0FE];
+const FIREFLY_COLORS: [u32; 4] = [0xFFE57F, 0xFFD54F, 0xD4FC79, 0xFFF3B0];
 const STAR_COLORS: [u32; 4] = [0xFFFFFF, 0xE9D5FF, 0xDBEAFE, 0xFCE7F3];
+const BUTTERFLY_COLORS: [u32; 5] = [0x7DD3FC, 0xC084FC, 0xF0ABFC, 0xFDE68A, 0xA5B4FC];
 
 const FALLBACK_ACCENT: u32 = 0xC084FC;
+
+// Right-side wing silhouettes mirrored along X for smooth wingbeat foreshortening.
+const BUTTERFLY_FOREWING: [(f32, f32); 6] = [
+    (0.0, -0.05),
+    (0.45, -0.82),
+    (1.05, -0.92),
+    (1.18, -0.35),
+    (0.82, 0.08),
+    (0.06, 0.10),
+];
+const BUTTERFLY_HINDWING: [(f32, f32); 5] = [
+    (0.04, 0.06),
+    (0.76, 0.14),
+    (0.86, 0.62),
+    (0.42, 0.94),
+    (0.0, 0.42),
+];
 
 // Sharp 5-vertex angular manga sakura shard silhouette (flat angular, not round).
 const MANGA_SHARD_SHAPE: [(f32, f32); 5] = [
@@ -290,10 +311,21 @@ impl ParticleState {
             LiveWallpaperMode::Fireflies => {
                 for p in &mut self.particles {
                     p.phase += p.drift * dt;
-                    let vx = (self.time * 0.55 + p.phase).cos() * 0.018 * p.depth;
-                    let vy = (self.time * 0.42 + p.phase * 1.3).sin() * 0.014 * p.depth;
-                    p.x += (p.wind + vx) * dt;
-                    p.y += (-p.speed + vy) * dt;
+                    if p.kind == 1 {
+                        let vx = p.wind + (self.time * 0.25 + p.phase).sin() * 0.005;
+                        p.x += vx * dt;
+                        p.y -= p.speed * dt;
+                    } else {
+                        let vx = p.wind
+                            + (self.time * 0.62 + p.phase).cos() * 0.022 * p.depth
+                            + (self.time * 1.15 + p.phase * 1.7).sin() * 0.010 * p.depth;
+                        let vy = -p.speed
+                            + (self.time * 0.48 + p.phase * 1.3).sin() * 0.018 * p.depth
+                            + (self.time * 0.92 + p.phase * 0.7).cos() * 0.008 * p.depth;
+                        p.rot = vy.atan2(vx);
+                        p.x += vx * dt;
+                        p.y += vy * dt;
+                    }
                     wrap_xy(p);
                 }
             }
@@ -308,6 +340,25 @@ impl ParticleState {
                         p.y += p.speed * dt;
                         wrap_xy(p);
                     }
+                }
+            }
+            LiveWallpaperMode::Butterflies => {
+                for p in &mut self.particles {
+                    p.phase += p.drift * dt;
+                    if p.kind == 1 {
+                        let vx = p.wind + (self.time * 0.5 + p.phase).sin() * 0.008;
+                        p.x += vx * dt;
+                        p.y -= p.speed * dt;
+                    } else {
+                        let vx = p.wind + (self.time * 0.52 + p.phase * 0.35).cos() * 0.026 * p.depth;
+                        let vy = -p.speed
+                            + (self.time * 0.70 + p.phase * 0.5).sin() * 0.016 * p.depth
+                            - (self.time * p.rot_speed + p.phase).sin() * 0.007 * p.depth;
+                        p.rot = vy.atan2(vx) + std::f32::consts::FRAC_PI_2;
+                        p.x += vx * dt;
+                        p.y += vy * dt;
+                    }
+                    wrap_xy(p);
                 }
             }
         }
@@ -456,23 +507,40 @@ fn seed_particles(mode: LiveWallpaperMode) -> Vec<Particle> {
             out
         }
         LiveWallpaperMode::Fireflies => {
-            let mut seed = 0x4649_5245_464C_5931u64;
-            let mut out = Vec::with_capacity(FIREFLY_COUNT);
+            let mut seed = 0x4649_5245_464C_5932u64;
+            let mut out = Vec::with_capacity(FIREFLY_COUNT + FIREFLY_MOTE_COUNT);
             for i in 0..FIREFLY_COUNT {
-                let depth = 0.45 + next_f32(&mut seed) * 0.55;
+                let depth = 0.48 + next_f32(&mut seed) * 0.52;
                 out.push(Particle {
                     x: next_f32(&mut seed),
                     y: next_f32(&mut seed),
-                    speed: (0.005 + next_f32(&mut seed) * 0.012) * depth,
-                    wind: (next_f32(&mut seed) - 0.5) * 0.010 * depth,
-                    size: 2.2 + next_f32(&mut seed) * 2.6,
+                    speed: (0.004 + next_f32(&mut seed) * 0.010) * depth,
+                    wind: (next_f32(&mut seed) - 0.5) * 0.014 * depth,
+                    size: 2.0 + next_f32(&mut seed) * 2.0,
                     phase: next_f32(&mut seed) * std::f32::consts::TAU,
-                    drift: 0.6 + next_f32(&mut seed) * 0.9,
+                    drift: 0.7 + next_f32(&mut seed) * 0.7,
                     rot: 0.0,
                     rot_speed: 0.0,
                     depth,
                     color_idx: i % FIREFLY_COLORS.len(),
                     kind: 0,
+                });
+            }
+            for i in 0..FIREFLY_MOTE_COUNT {
+                let depth = 0.40 + next_f32(&mut seed) * 0.25;
+                out.push(Particle {
+                    x: next_f32(&mut seed),
+                    y: next_f32(&mut seed),
+                    speed: (0.002 + next_f32(&mut seed) * 0.005) * depth,
+                    wind: (next_f32(&mut seed) - 0.5) * 0.006,
+                    size: 1.2 + next_f32(&mut seed) * 1.0,
+                    phase: next_f32(&mut seed) * std::f32::consts::TAU,
+                    drift: 0.35 + next_f32(&mut seed) * 0.40,
+                    rot: 0.0,
+                    rot_speed: 0.0,
+                    depth,
+                    color_idx: i % FIREFLY_COLORS.len(),
+                    kind: 1,
                 });
             }
             out
@@ -511,6 +579,47 @@ fn seed_particles(mode: LiveWallpaperMode) -> Vec<Particle> {
                     rot_speed: 0.0,
                     depth: 0.70 + next_f32(&mut seed) * 0.30,
                     color_idx: i % STAR_COLORS.len(),
+                    kind: 1,
+                });
+            }
+            out
+        }
+        LiveWallpaperMode::Butterflies => {
+            let mut seed = 0x4255_5454_4552_464Cu64;
+            let mut out = Vec::with_capacity(BUTTERFLY_COUNT + BUTTERFLY_SPARKLE_COUNT);
+            for i in 0..BUTTERFLY_COUNT {
+                let depth = 0.46 + next_f32(&mut seed) * 0.54;
+                let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let wind = dir * (0.010 + next_f32(&mut seed) * 0.018) * depth;
+                out.push(Particle {
+                    x: next_f32(&mut seed),
+                    y: next_f32(&mut seed),
+                    speed: (0.010 + next_f32(&mut seed) * 0.014) * depth,
+                    wind,
+                    size: 6.5 + next_f32(&mut seed) * 5.0,
+                    phase: next_f32(&mut seed) * std::f32::consts::TAU,
+                    drift: 0.6 + next_f32(&mut seed) * 0.6,
+                    rot: 0.0,
+                    rot_speed: 6.5 + next_f32(&mut seed) * 4.0,
+                    depth,
+                    color_idx: i % BUTTERFLY_COLORS.len(),
+                    kind: 0,
+                });
+            }
+            for i in 0..BUTTERFLY_SPARKLE_COUNT {
+                let depth = 0.42 + next_f32(&mut seed) * 0.43;
+                out.push(Particle {
+                    x: next_f32(&mut seed),
+                    y: next_f32(&mut seed),
+                    speed: (0.004 + next_f32(&mut seed) * 0.008) * depth,
+                    wind: (next_f32(&mut seed) - 0.5) * 0.008,
+                    size: 1.3 + next_f32(&mut seed) * 1.0,
+                    phase: next_f32(&mut seed) * std::f32::consts::TAU,
+                    drift: 1.4 + next_f32(&mut seed) * 1.0,
+                    rot: 0.0,
+                    rot_speed: 0.0,
+                    depth,
+                    color_idx: i % BUTTERFLY_COLORS.len(),
                     kind: 1,
                 });
             }
@@ -561,58 +670,89 @@ pub fn backdrop(prefs: &LocalPrefs, _window: &Window) -> Option<AnyElement> {
     )
 }
 
+pub struct ParticleLayer {
+    mode: LiveWallpaperMode,
+    reduced: bool,
+}
+
+impl ParticleLayer {
+    pub fn new(mode: LiveWallpaperMode, reduced: bool) -> Self {
+        Self { mode, reduced }
+    }
+
+    pub fn sync(&mut self, mode: LiveWallpaperMode, reduced: bool, cx: &mut gpui::Context<Self>) {
+        if self.mode != mode || self.reduced != reduced {
+            self.mode = mode;
+            self.reduced = reduced;
+            cx.notify();
+        }
+    }
+}
+
+impl gpui::Render for ParticleLayer {
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        if self.mode == LiveWallpaperMode::Off {
+            return div().into_any_element();
+        }
+        particles_canvas(self.mode, self.reduced)
+    }
+}
+
+fn particles_canvas(mode: LiveWallpaperMode, reduced: bool) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 1.0 || h < 1.0 {
+                return;
+            }
+            let now = Instant::now();
+            let active = window.is_window_active();
+            STATE.with(|cell| {
+                let mut state = cell.borrow_mut();
+                if state.mode != mode || state.particles.is_empty() {
+                    state.reseed(mode, now);
+                }
+                // Zero-GPU-load gaming pause: when unfocused/minimized or reduced_motion,
+                // do not advance simulation and do not schedule another animation frame.
+                if active && !reduced {
+                    let dt = now.duration_since(state.last_tick).as_secs_f32().clamp(0.0, 0.05);
+                    state.last_tick = now;
+                    if dt > 0.0 {
+                        state.step(dt);
+                    }
+                } else {
+                    state.last_tick = now;
+                }
+                match state.mode {
+                    LiveWallpaperMode::RezeDusk => paint_reze_dusk(&state.particles, bounds, w, h, window),
+                    LiveWallpaperMode::RezeSnow => paint_reze_snow(&state.particles, bounds, w, h, window),
+                    LiveWallpaperMode::Rain => paint_rain(&state.particles, bounds, w, h, window),
+                    LiveWallpaperMode::Fireflies => paint_fireflies(&state.particles, state.time, bounds, w, h, window),
+                    LiveWallpaperMode::Starfall => paint_starfall(&state.particles, state.time, bounds, w, h, window),
+                    LiveWallpaperMode::Butterflies => paint_butterflies(&state.particles, state.time, bounds, w, h, window),
+                    LiveWallpaperMode::Off => {}
+                }
+            });
+            if active && !reduced {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
 pub fn particles(prefs: &LocalPrefs, _window: &Window) -> Option<AnyElement> {
     let mode = prefs.live_wallpaper;
     if mode == LiveWallpaperMode::Off {
         return None;
     }
     let reduced = prefs.reduced_motion || crate::ui::settings::effects::reduced_motion();
-    Some(
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                if w < 1.0 || h < 1.0 {
-                    return;
-                }
-                let now = Instant::now();
-                let active = window.is_window_active();
-                STATE.with(|cell| {
-                    let mut state = cell.borrow_mut();
-                    if state.mode != mode || state.particles.is_empty() {
-                        state.reseed(mode, now);
-                    }
-                    // Zero-GPU-load gaming pause: when unfocused/minimized or reduced_motion,
-                    // do not advance simulation and do not schedule another animation frame.
-                    if active && !reduced {
-                        let dt = now.duration_since(state.last_tick).as_secs_f32().clamp(0.0, 0.05);
-                        state.last_tick = now;
-                        if dt > 0.0 {
-                            state.step(dt);
-                        }
-                    } else {
-                        state.last_tick = now;
-                    }
-                    match state.mode {
-                        LiveWallpaperMode::RezeDusk => paint_reze_dusk(&state.particles, bounds, w, h, window),
-                        LiveWallpaperMode::RezeSnow => paint_reze_snow(&state.particles, bounds, w, h, window),
-                        LiveWallpaperMode::Rain => paint_rain(&state.particles, bounds, w, h, window),
-                        LiveWallpaperMode::Fireflies => paint_fireflies(&state.particles, state.time, bounds, w, h, window),
-                        LiveWallpaperMode::Starfall => paint_starfall(&state.particles, state.time, bounds, w, h, window),
-                        LiveWallpaperMode::Off => {}
-                    }
-                });
-                if active && !reduced {
-                    window.request_animation_frame();
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .size_full()
-        .into_any_element(),
-    )
+    Some(particles_canvas(mode, reduced))
 }
 
 fn paint_circle(cx: f32, cy: f32, r: f32, color: Hsla, window: &mut Window) {
@@ -739,11 +879,156 @@ fn paint_fireflies(
         let cx = ox + p.x * w;
         let cy = oy + p.y * h;
         let hex = FIREFLY_COLORS[p.color_idx % FIREFLY_COLORS.len()];
-        let pulse = 0.40 + 0.60 * ((time * 1.2 + p.phase).sin() * 0.5 + 0.5);
-        let r = p.size * (0.75 + 0.45 * p.depth);
-        paint_circle(cx, cy, r * 3.4, color_with_alpha(hex, 0.08 * pulse), window);
-        paint_circle(cx, cy, r * 1.9, color_with_alpha(hex, 0.22 * pulse), window);
-        paint_circle(cx, cy, r * 0.85, color_with_alpha(hex, 0.72 * pulse), window);
+        if p.kind == 1 {
+            let pulse = 0.50 + 0.50 * (time * p.drift + p.phase).sin();
+            let alpha = (0.08 + 0.10 * p.depth) * pulse;
+            paint_circle(cx, cy, p.size * 1.4, color_with_alpha(hex, alpha * 0.45), window);
+            paint_circle(cx, cy, p.size * 0.65, color_with_alpha(0xFFF8E1, alpha), window);
+            continue;
+        }
+        let wave = (time * (0.55 + 0.35 * p.depth) + p.phase).sin() * 0.5 + 0.5;
+        let pulse = 0.08 + 0.92 * wave.powf(2.6);
+        let r = p.size * (0.78 + 0.48 * p.depth);
+
+        // Soft 3-dot trailing wake opposite the direction of travel.
+        let dx = p.rot.cos();
+        let dy = p.rot.sin();
+        for (dist, scale, a) in [(4.0f32, 0.72f32, 0.24f32), (8.0, 0.52, 0.14), (12.0, 0.36, 0.07)] {
+            paint_circle(
+                cx - dx * dist,
+                cy - dy * dist,
+                r * scale,
+                color_with_alpha(hex, a * pulse * p.depth),
+                window,
+            );
+        }
+
+        // 4-layer warm nocturnal bioluminescent halo.
+        paint_circle(cx, cy, r * 4.4, color_with_alpha(hex, 0.055 * pulse), window);
+        paint_circle(cx, cy, r * 2.5, color_with_alpha(hex, 0.15 * pulse), window);
+        paint_circle(cx, cy, r * 1.15, color_with_alpha(hex, 0.48 * pulse), window);
+        paint_circle(cx, cy, r * 0.55, color_with_alpha(0xFFFDF0, 0.88 * pulse), window);
+
+        // Subtle 4-point star glint near peak glow.
+        if pulse > 0.72 {
+            let glint = ((pulse - 0.72) / 0.28).clamp(0.0, 1.0);
+            let gr = r * (1.8 + 0.9 * glint);
+            let mut pb = PathBuilder::fill();
+            for (idx, (sx, sy)) in STAR_DIAMOND.iter().enumerate() {
+                let pt = point(px(cx + sx * gr), px(cy + sy * gr));
+                if idx == 0 {
+                    pb.move_to(pt);
+                } else {
+                    pb.line_to(pt);
+                }
+            }
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color_with_alpha(0xFFFDF0, 0.36 * glint));
+            }
+        }
+    }
+}
+
+fn paint_wing(
+    cx: f32,
+    cy: f32,
+    s: f32,
+    flap: f32,
+    side: f32,
+    sin_r: f32,
+    cos_r: f32,
+    shape: &[(f32, f32)],
+    scale: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let mut pb = PathBuilder::fill();
+    for (idx, &(wx, wy)) in shape.iter().enumerate() {
+        let lx = wx * side * flap * s * scale;
+        let ly = wy * s * scale;
+        let rx = lx * cos_r - ly * sin_r;
+        let ry = lx * sin_r + ly * cos_r;
+        let pt = point(px(cx + rx), px(cy + ry));
+        if idx == 0 {
+            pb.move_to(pt);
+        } else {
+            pb.line_to(pt);
+        }
+    }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_butterflies(
+    particles: &[Particle],
+    time: f32,
+    bounds: Bounds<gpui::Pixels>,
+    w: f32,
+    h: f32,
+    window: &mut Window,
+) {
+    let ox = f32::from(bounds.origin.x);
+    let oy = f32::from(bounds.origin.y);
+    for p in particles {
+        let cx = ox + p.x * w;
+        let cy = oy + p.y * h;
+        let hex = BUTTERFLY_COLORS[p.color_idx % BUTTERFLY_COLORS.len()];
+        if p.kind == 1 {
+            let twinkle = 0.25 + 0.75 * ((time * p.drift + p.phase).sin() * 0.5 + 0.5);
+            let r = p.size * (0.75 + 0.45 * p.depth) * 1.4;
+            let alpha = (0.18 + 0.37 * p.depth) * twinkle;
+            let mut pb = PathBuilder::fill();
+            for (idx, (sx, sy)) in STAR_DIAMOND.iter().enumerate() {
+                let pt = point(px(cx + sx * r), px(cy + sy * r));
+                if idx == 0 {
+                    pb.move_to(pt);
+                } else {
+                    pb.line_to(pt);
+                }
+            }
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color_with_alpha(hex, alpha));
+            }
+            continue;
+        }
+        let flap = 0.24 + 0.76 * (time * p.rot_speed + p.phase).sin().abs();
+        let s = p.size * (0.65 + 0.55 * p.depth);
+        let (sin_r, cos_r) = p.rot.sin_cos();
+
+        paint_circle(cx, cy, s * 1.55, color_with_alpha(hex, 0.055 * p.depth), window);
+
+        let wing_alpha = (0.28 + 0.36 * p.depth) * (0.78 + 0.22 * flap);
+        let wing_color = color_with_alpha(hex, wing_alpha);
+        let shimmer_color = color_with_alpha(0xFFFFFF, 0.16 * p.depth * flap);
+        for side in [-1.0f32, 1.0f32] {
+            paint_wing(cx, cy, s, flap, side, sin_r, cos_r, &BUTTERFLY_HINDWING, 1.0, wing_color, window);
+            paint_wing(cx, cy, s, flap, side, sin_r, cos_r, &BUTTERFLY_FOREWING, 1.0, wing_color, window);
+            paint_wing(cx, cy, s, flap, side, sin_r, cos_r, &BUTTERFLY_FOREWING, 0.58, shimmer_color, window);
+        }
+
+        // Slender dark body aligned along flight heading.
+        let bw = (s * 0.11).max(0.8);
+        let bh = s * 0.52;
+        let body_color = color_with_alpha(0x1E1B2E, 0.55 * p.depth);
+        let mut pb = PathBuilder::fill();
+        for (idx, &(bx, by)) in [(0.0, -bh), (bw, -bh * 0.2), (bw * 0.7, bh * 0.8), (0.0, bh), (-bw * 0.7, bh * 0.8), (-bw, -bh * 0.2)].iter().enumerate() {
+            let rx = bx * cos_r - by * sin_r;
+            let ry = bx * sin_r + by * cos_r;
+            let pt = point(px(cx + rx), px(cy + ry));
+            if idx == 0 {
+                pb.move_to(pt);
+            } else {
+                pb.line_to(pt);
+            }
+        }
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, body_color);
+        }
     }
 }
 
@@ -819,13 +1104,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seeds_and_steps_all_five_modes_deterministically() {
+    fn seeds_and_steps_all_six_modes_deterministically() {
         let cases = [
             (LiveWallpaperMode::RezeDusk, REZE_DUSK_COUNT),
             (LiveWallpaperMode::RezeSnow, REZE_SNOW_COUNT + REZE_SNOW_BOKEH_COUNT),
             (LiveWallpaperMode::Rain, RAIN_COUNT + RAIN_RIPPLE_COUNT),
-            (LiveWallpaperMode::Fireflies, FIREFLY_COUNT),
+            (LiveWallpaperMode::Fireflies, FIREFLY_COUNT + FIREFLY_MOTE_COUNT),
             (LiveWallpaperMode::Starfall, STAR_COUNT + SHOOTING_STAR_COUNT),
+            (LiveWallpaperMode::Butterflies, BUTTERFLY_COUNT + BUTTERFLY_SPARKLE_COUNT),
         ];
         for (mode, expected_count) in cases {
             let mut state = ParticleState::new();

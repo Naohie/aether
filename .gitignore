@@ -8,3 +8,4 @@
 *.mkv
 *.log
 __pycache__/
+/vendor/target

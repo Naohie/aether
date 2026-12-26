@@ -110,9 +110,20 @@ pub fn panel_button(
             tk(idx::CONTROL_SECONDARY_BACKGROUND_HOVER),
         )
     };
+    let bloom_tint = if red {
+        tk(idx::ICON_FEEDBACK_CRITICAL)
+    } else {
+        tk(idx::TEXT_STRONG)
+    };
     hover::track(div().id(id), key)
         .relative()
         .child(hover::fade_layer(key, rest, hover, 200, hover::EASE, 8.))
+        .children(phoenix_ui_kit::aether_motion::bloom_layer(key, 8., bloom_tint))
+        .on_mouse_down(MouseButton::Left, move |ev, window, _| {
+            phoenix_ui_kit::aether_motion::trigger_bloom(key, ev.position);
+            phoenix_ui_kit::aether_motion::trigger_hop(key);
+            window.refresh();
+        })
         .size(z(32.))
         .flex_none()
         .rounded(z(8.))
@@ -128,7 +139,10 @@ pub fn panel_button(
         .justify_center()
         .cursor_pointer()
         .group("panel-btn")
-        .child(div().relative().child(glyph))
+        .child(phoenix_ui_kit::aether_motion::hop_wrap(
+            key,
+            div().relative().child(glyph).into_any_element(),
+        ))
         .map(|d| focus_ring::ring_inset_edges(d, key, 8., -1., -1., 1., 1.))
 }
 
@@ -888,11 +902,14 @@ fn aether_equalizer(connected: bool) -> AnyElement {
         .child(
             gpui::canvas(
                 |_, _, _| {},
-                move |_, _, w, _| {
+                move |_, _, w, cx| {
                     if w.is_window_active() {
                         let (i, o) = phoenix_voice::audio::live_audio_levels();
                         if i > 0.01 || o > 0.01 || connected {
-                            w.request_animation_frame();
+                            w.request_animation_frame_at(
+                                std::time::Instant::now() + std::time::Duration::from_millis(33),
+                                cx,
+                            );
                         }
                     }
                 },

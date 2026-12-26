@@ -10,6 +10,33 @@ pub type OnValue = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 pub type OnWrap = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
 pub type Cb = Rc<dyn Fn(&mut App)>;
 
+fn opaque(mut color: gpui::Hsla) -> gpui::Hsla {
+    color.a = 1.0;
+    color
+}
+
+thread_local! {
+    static DROPDOWN_ANCHORS: std::cell::RefCell<std::collections::HashMap<&'static str, (gpui::Bounds<gpui::Pixels>, gpui::Pixels)>> = Default::default();
+}
+
+fn dropdown_placement(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    viewport_h: gpui::Pixels,
+    item_count: usize,
+    zoom: f32,
+) -> (bool, gpui::Pixels) {
+    let margin = gpui::px(16. * zoom);
+    let max_popup = gpui::px(320. * zoom);
+    let min_popup = gpui::px(120. * zoom);
+    let wanted = gpui::px((item_count as f32 * 40. + 10.) * zoom).min(max_popup);
+    let space_below = (viewport_h - bounds.bottom() - margin).max(gpui::px(0.));
+    let space_above = (bounds.top() - margin).max(gpui::px(0.));
+    let open_up = space_below < wanted && space_above > space_below;
+    let available = if open_up { space_above } else { space_below };
+    let max_h = available.min(max_popup).max(min_popup.min(available.max(gpui::px(48. * zoom))));
+    (open_up, max_h)
+}
+
 pub fn text(t: impl Into<SharedString>, size: f32, line: f32, color: usize) -> gpui::Div {
     div().text_size(z(size)).line_height(z(line)).text_color(c(tok(color))).child(t.into())
 }
@@ -95,21 +122,43 @@ pub fn select_box(id: impl Into<ElementId>, value: impl Into<SharedString>, open
 
 pub fn dropdown<T: 'static>(id: &'static str, options: Vec<SharedString>, selected: usize, open: bool, toggle: Rc<dyn Fn(&mut App)>, pick: OnPick, cx: &mut Context<T>) -> AnyElement {
     let cur = options.get(selected).cloned().unwrap_or_default();
-    let mut wrap = div().relative().w_full().child(select_box(SharedString::from(format!("{id}-box")), cur, open).on_click(cx.listener(move |_, _, _, cx| {
-        toggle(cx);
-        cx.notify();
-    })));
+    let count = options.len();
+    let probe = gpui::canvas(
+        move |bounds, window, _| {
+            let vh = window.viewport_size().height;
+            DROPDOWN_ANCHORS.with(|m| {
+                m.borrow_mut().insert(id, (bounds, vh));
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .size_full();
+    let mut wrap = div()
+        .relative()
+        .w_full()
+        .child(probe)
+        .child(select_box(SharedString::from(format!("{id}-box")), cur, open).on_click(cx.listener(move |_, _, _, cx| {
+            toggle(cx);
+            cx.notify();
+        })));
     if open {
+        let (open_up, max_h) = DROPDOWN_ANCHORS
+            .with(|m| m.borrow().get(id).copied())
+            .map_or((false, z(320.)), |(bounds, vh)| {
+                dropdown_placement(bounds, vh, count, phoenix_theme::zoom())
+            });
         let mut list = div()
             .id(SharedString::from(format!("{id}-list")))
             .occlude()
-            .max_h(z(320.))
+            .max_h(max_h)
             .overflow_y_scroll()
             .p(z(4.))
             .rounded(z(8.))
             .border_1()
             .border_color(c(tok(idx::BORDER_SUBTLE)))
-            .bg(c(tok(idx::BACKGROUND_SURFACE_HIGHER)))
+            .bg(opaque(c(tok(idx::BACKGROUND_SURFACE_HIGHER))))
             .shadow(vec![gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.16), offset: gpui::point(z(0.), z(2.)), blur_radius: z(8.), spread_radius: z(0.), inset: false }])
             .flex()
             .flex_col();
@@ -137,7 +186,18 @@ pub fn dropdown<T: 'static>(id: &'static str, options: Vec<SharedString>, select
                     .on_click(move |_, w, cx| pick(k, w, cx)),
             );
         }
-        wrap = wrap.child(deferred(div().absolute().top(z(44.)).left_0().w_full().child(list)).with_priority(30));
+        wrap = wrap.child(
+            deferred(
+                div()
+                    .absolute()
+                    .when(open_up, |d| d.bottom(z(44.)))
+                    .when(!open_up, |d| d.top(z(44.)))
+                    .left_0()
+                    .w_full()
+                    .child(list),
+            )
+            .with_priority(30),
+        );
     }
     wrap.into_any_element()
 }
@@ -333,5 +393,26 @@ mod tests {
         assert_eq!(super::wrap_selection("hello world", 6..11, "**"), ("hello **world**".into(), 8..13));
         assert_eq!(super::wrap_selection("ab", 1..1, "||"), ("a||||b".into(), 3..3));
         assert_eq!(super::wrap_selection("x\ny", 2..3, "> "), ("x\n> y".into(), 4..5));
+    }
+
+    #[test]
+    fn dropdown_opens_down_with_room_below() {
+        let bounds = gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(100.)), gpui::size(gpui::px(300.), gpui::px(40.)));
+        let (open_up, max_h) = super::dropdown_placement(bounds, gpui::px(800.), 13, 1.0);
+        assert!(!open_up);
+        assert_eq!(max_h, gpui::px(320.));
+    }
+
+    #[test]
+    fn dropdown_flips_up_near_viewport_bottom() {
+        let bounds = gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(600.)), gpui::size(gpui::px(300.), gpui::px(40.)));
+        let (open_up, max_h) = super::dropdown_placement(bounds, gpui::px(720.), 13, 1.0);
+        assert!(open_up);
+        assert_eq!(max_h, gpui::px(320.));
+
+        let tight = gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(220.)), gpui::size(gpui::px(300.), gpui::px(40.)));
+        let (open_up, max_h) = super::dropdown_placement(tight, gpui::px(320.), 13, 1.0);
+        assert!(open_up);
+        assert_eq!(max_h, gpui::px(204.));
     }
 }

@@ -7,7 +7,7 @@ use crate::blocks::{desc_text, eid, title_text, tr, update_local};
 use crate::state::Prefs;
 use crate::host::SettingsHost;
 use phoenix_backend::backend::Backend;
-use phoenix_backend::types::local_prefs::{BoborThemePreset, LiveWallpaperMode, LocalPrefs};
+use phoenix_backend::types::local_prefs::{AetherMotionSpeed, AetherMotionStyle, BoborThemePreset, LiveWallpaperMode, LocalPrefs};
 
 static ON_BOBOR_CHANGE: parking_lot::Mutex<Option<std::sync::Arc<dyn Fn(&LocalPrefs) + Send + Sync>>> = parking_lot::Mutex::new(None);
 static REZE_PRESET_PATH: parking_lot::Mutex<Option<std::sync::Arc<dyn Fn(bool) -> Option<String> + Send + Sync>>> = parking_lot::Mutex::new(None);
@@ -437,6 +437,7 @@ pub fn live_wallpaper<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyEleme
             LiveWallpaperMode::Rain => "Rain",
             LiveWallpaperMode::Fireflies => "Fireflies",
             LiveWallpaperMode::Starfall => "Starfall",
+            LiveWallpaperMode::Butterflies => phoenix_i18n::tr("Butterflies", "Бабочки"),
         };
         let kind = if m == mode { BtnKind::Primary } else { BtnKind::Secondary };
         controls::button(eid(format!("wallpaper-mode-{}", m.as_str())), label, kind).on_click(cx.listener(move |a, _, _, cx| {
@@ -802,10 +803,35 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
             LiveWallpaperMode::Rain => "Rain",
             LiveWallpaperMode::Fireflies => "Fireflies",
             LiveWallpaperMode::Starfall => "Starfall",
+            LiveWallpaperMode::Butterflies => phoenix_i18n::tr("Butterflies", "Бабочки"),
         };
         let kind = if m == mode { BtnKind::Primary } else { BtnKind::Secondary };
         controls::button_sm(eid(format!("aether-wp-mode-{}", m.as_str())), label, kind).on_click(cx.listener(move |a, _, _, cx| {
             update_bobor(a, |p| p.live_wallpaper = m, cx);
+        }))
+    }).collect::<Vec<_>>();
+
+    let motion_style_buttons = AetherMotionStyle::ALL.into_iter().map(|s| {
+        let label = match s {
+            AetherMotionStyle::Springy => phoenix_i18n::tr("Springy", "Пружинистый"),
+            AetherMotionStyle::Calm => phoenix_i18n::tr("Calm", "Спокойный"),
+            AetherMotionStyle::Off => phoenix_i18n::tr("Off", "Выкл"),
+        };
+        let kind = if b.motion_style == s { BtnKind::Primary } else { BtnKind::Secondary };
+        controls::button_sm(eid(format!("aether-motion-style-{}", s.as_str())), label, kind).on_click(cx.listener(move |a, _, _, cx| {
+            update_bobor(a, |p| p.bobor.motion_style = s, cx);
+        }))
+    }).collect::<Vec<_>>();
+
+    let motion_speed_buttons = AetherMotionSpeed::ALL.into_iter().map(|sp| {
+        let label = match sp {
+            AetherMotionSpeed::Relaxed => phoenix_i18n::tr("Relaxed", "Медленно"),
+            AetherMotionSpeed::Normal => phoenix_i18n::tr("Normal", "Обычная"),
+            AetherMotionSpeed::Snappy => phoenix_i18n::tr("Snappy", "Быстро"),
+        };
+        let kind = if b.motion_speed == sp { BtnKind::Primary } else { BtnKind::Secondary };
+        controls::button_sm(eid(format!("aether-motion-speed-{}", sp.as_str())), label, kind).on_click(cx.listener(move |a, _, _, cx| {
+            update_bobor(a, |p| p.bobor.motion_speed = sp, cx);
         }))
     }).collect::<Vec<_>>();
 
@@ -1071,6 +1097,26 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
             toggle_row("glass-panels", "Glass Panels", phoenix_i18n::tr("Enable translucent panels over background art", "Включить полупрозрачные панели поверх арта"), b.glass_panels, |p, v| p.bobor.glass_panels = v, cx),
             toggle_row("adaptive-theme", phoenix_i18n::tr("Adaptive Theme from Wallpaper", "Адаптивная тема под цвета картинки"), phoenix_i18n::tr("Automatically picks accent colors from your chosen image", "Автоматически подбирает акценты из выбранного арта"), adaptive_on, |p, v| p.bobor.adaptive_wallpaper_theme = v, cx),
             toggle_row("zen-mode", phoenix_i18n::tr("Zen Mode (Ctrl+Shift+Z)", "Zen-режим (Ctrl+Shift+Z)"), phoenix_i18n::tr("Hides sidebars to focus on chat or a stream", "Скрывает боковые панели, оставляя чат или демку на весь экран"), b.zen_mode, |p, v| p.bobor.zen_mode = v, cx),
+            div()
+                .w_full()
+                .min_w_0()
+                .py(z(10.))
+                .flex()
+                .flex_col()
+                .gap(z(8.))
+                .child(div().text_size(z(14.)).font_weight(FontWeight::MEDIUM).text_color(c(tok(idx::TEXT_STRONG))).child(phoenix_i18n::tr("Animation Style", "Стиль анимаций")))
+                .child(div().flex().flex_wrap().items_center().gap(z(6.)).children(motion_style_buttons))
+                .into_any_element(),
+            div()
+                .w_full()
+                .min_w_0()
+                .py(z(10.))
+                .flex()
+                .flex_col()
+                .gap(z(8.))
+                .child(div().text_size(z(14.)).font_weight(FontWeight::MEDIUM).text_color(c(tok(idx::TEXT_STRONG))).child(phoenix_i18n::tr("Animation Speed", "Скорость анимаций")))
+                .child(div().flex().flex_wrap().items_center().gap(z(6.)).children(motion_speed_buttons))
+                .into_any_element(),
         ],
     );
 

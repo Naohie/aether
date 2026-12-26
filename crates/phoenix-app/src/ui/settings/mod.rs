@@ -57,6 +57,10 @@ pub fn sync_bobor(local: &LocalPrefs) {
     }
     phoenix_theme::set_bobor_theme(preset, local.bobor.glass_panels, local.bobor.custom_accent);
     phoenix_theme::set_panel_translucency(has_wallpaper || local.bobor.glass_panels, local.bobor.panel_opacity);
+    phoenix_ui_kit::aether_motion::configure(
+        local.bobor.motion_style.as_u8(),
+        local.bobor.motion_speed.as_u8(),
+    );
     phoenix_voice::audio::set_low_latency_mode(local.bobor.game_mode_ts3);
     if !local.bobor.fake_deafen && phoenix_voice::audio::fake_deafen() {
         phoenix_voice::audio::set_fake_deafen(false);

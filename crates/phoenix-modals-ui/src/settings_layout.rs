@@ -9,6 +9,11 @@ use crate::host::ModalsHost;
 
 pub type Pick<H> = Rc<dyn Fn(usize, &mut H, &mut Context<H>)>;
 
+fn opaque(mut color: gpui::Hsla) -> gpui::Hsla {
+    color.a = 1.0;
+    color
+}
+
 thread_local!(static SHOWN_PAGE: std::cell::RefCell<std::collections::HashMap<&'static str, usize>> = std::cell::RefCell::new(std::collections::HashMap::new()));
 
 pub enum SideItem {
@@ -210,7 +215,7 @@ fn overlay_ex<H: ModalsHost>(
         div()
             .when(!narrow, |d| d.flex_grow(1.).flex_shrink(1.).min_w(z(460.)).when(!wide, |d| d.max_w(z(740.))))
             .when(narrow, |d| d.flex_none().w_full())
-            .when_some(body, |d, b| if wide { d.child(b) } else { d.pt(z(60.)).px(z(40.)).pb(z(80.)).child(b) })
+            .when_some(body, |d, b| if wide { d.child(b) } else { d.pt(z(60.)).px(z(40.)).pb(z(104.)).child(b) })
     };
     let body = if fixed {
         content
@@ -252,7 +257,7 @@ fn overlay_ex<H: ModalsHost>(
         .flex_basis(if narrow { gpui::Length::from(gpui::relative(0.7)) } else { gpui::Length::from(z(800.)) })
         .min_w_0()
         .h_full()
-        .bg(c(tok(idx::BACKGROUND_BASE_LOW)))
+        .bg(opaque(c(tok(idx::BACKGROUND_BASE_LOW))))
         .child(scroller)
         .child(tools)
         .when(!fixed, |d| d.children(phoenix_ui_kit::scrollbar::bar_for_n(id, 1, phoenix_ui_kit::scrollbar::Bar::Auto)))
@@ -262,7 +267,7 @@ fn overlay_ex<H: ModalsHost>(
         .when(!narrow, |d| d.flex_shrink_0().flex_basis(z(264.)))
         .when(narrow, |d| d.flex_shrink(1.).flex_basis(gpui::relative(0.3)).min_w_0())
         .h_full()
-        .bg(c(tok(idx::BACKGROUND_BASE_LOWEST)))
+        .bg(opaque(c(tok(idx::BACKGROUND_BASE_LOWEST))))
         .child(
             div()
                 .id(SharedString::from(format!("{id}-side")))
@@ -286,7 +291,7 @@ fn overlay_ex<H: ModalsHost>(
             .size_full()
             .occlude()
             .flex()
-            .bg(c(tok(idx::BACKGROUND_BASE_LOWEST)))
+            .bg(opaque(c(tok(idx::BACKGROUND_BASE_LOWEST))))
             .child(sidebar_region)
             .child(content_region)
             .children(extra),
@@ -365,7 +370,7 @@ fn bar_frame(message: SharedString, p: phoenix_ui_kit::unsaved::Palette) -> gpui
         .border_1()
         .border_color(p.border)
         .overflow_hidden()
-        .bg(p.bg)
+        .bg(opaque(p.bg))
         .shadow(vec![gpui::BoxShadow { color: gpui::hsla(0., 0., 0., 0.2), offset: gpui::point(z(0.), z(2.)), blur_radius: z(10.), spread_radius: z(0.), inset: false }])
         .flex()
         .items_center()

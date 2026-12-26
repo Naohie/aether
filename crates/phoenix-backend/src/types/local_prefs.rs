@@ -11,16 +11,18 @@ pub enum LiveWallpaperMode {
     Rain,
     Fireflies,
     Starfall,
+    Butterflies,
 }
 
 impl LiveWallpaperMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Off,
         Self::RezeDusk,
         Self::RezeSnow,
         Self::Rain,
         Self::Fireflies,
         Self::Starfall,
+        Self::Butterflies,
     ];
 
     pub fn from_str(s: &str) -> Self {
@@ -30,6 +32,7 @@ impl LiveWallpaperMode {
             "rain" => Self::Rain,
             "fireflies" => Self::Fireflies,
             "starfall" => Self::Starfall,
+            "butterflies" | "butterfly" => Self::Butterflies,
             _ => Self::Off,
         }
     }
@@ -42,6 +45,7 @@ impl LiveWallpaperMode {
             Self::Rain => "rain",
             Self::Fireflies => "fireflies",
             Self::Starfall => "starfall",
+            Self::Butterflies => "butterflies",
         }
     }
 }
@@ -102,9 +106,83 @@ impl BoborThemePreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AetherMotionStyle {
+    #[default]
+    Springy,
+    Calm,
+    Off,
+}
+
+impl AetherMotionStyle {
+    pub const ALL: [Self; 3] = [Self::Springy, Self::Calm, Self::Off];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Springy => "springy",
+            Self::Calm => "calm",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "calm" => Self::Calm,
+            "off" | "none" => Self::Off,
+            _ => Self::Springy,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Springy => 0,
+            Self::Calm => 1,
+            Self::Off => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AetherMotionSpeed {
+    Relaxed,
+    #[default]
+    Normal,
+    Snappy,
+}
+
+impl AetherMotionSpeed {
+    pub const ALL: [Self; 3] = [Self::Relaxed, Self::Normal, Self::Snappy];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Relaxed => "relaxed",
+            Self::Normal => "normal",
+            Self::Snappy => "snappy",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "relaxed" | "slow" => Self::Relaxed,
+            "snappy" | "fast" => Self::Snappy,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Relaxed => 0,
+            Self::Normal => 1,
+            Self::Snappy => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoborPrefs {
     pub theme_preset: BoborThemePreset,
+    pub motion_style: AetherMotionStyle,
+    pub motion_speed: AetherMotionSpeed,
     pub glass_panels: bool,
     pub panel_opacity: f32,
     pub adaptive_wallpaper_theme: bool,
@@ -145,6 +223,8 @@ impl Default for BoborPrefs {
     fn default() -> Self {
         Self {
             theme_preset: BoborThemePreset::BoborPurple,
+            motion_style: AetherMotionStyle::Springy,
+            motion_speed: AetherMotionSpeed::Normal,
             glass_panels: false,
             panel_opacity: 0.58,
             adaptive_wallpaper_theme: true,
@@ -219,6 +299,8 @@ impl BoborPrefs {
             .unwrap_or_default();
         Self {
             theme_preset: v.get("theme_preset").and_then(Value::as_str).map(BoborThemePreset::from_str).unwrap_or(d.theme_preset),
+            motion_style: v.get("motion_style").and_then(Value::as_str).map(AetherMotionStyle::from_str).unwrap_or(d.motion_style),
+            motion_speed: v.get("motion_speed").and_then(Value::as_str).map(AetherMotionSpeed::from_str).unwrap_or(d.motion_speed),
             glass_panels: b("glass_panels", d.glass_panels),
             panel_opacity: v
                 .get("panel_opacity")
@@ -273,6 +355,8 @@ impl BoborPrefs {
     pub fn to_json(&self) -> Value {
         json!({
             "theme_preset": self.theme_preset.as_str(),
+            "motion_style": self.motion_style.as_str(),
+            "motion_speed": self.motion_speed.as_str(),
             "glass_panels": self.glass_panels,
             "panel_opacity": self.panel_opacity,
             "adaptive_wallpaper_theme": self.adaptive_wallpaper_theme,
@@ -584,6 +668,8 @@ mod mcp_tests {
         let custom = LocalPrefs {
             bobor: BoborPrefs {
                 theme_preset: BoborThemePreset::AdaptivePhoto,
+                motion_style: AetherMotionStyle::Calm,
+                motion_speed: AetherMotionSpeed::Snappy,
                 glass_panels: true,
                 panel_opacity: 0.72,
                 adaptive_wallpaper_theme: false,
@@ -634,5 +720,28 @@ mod mcp_tests {
         assert!((obj_tags.panel_opacity - 0.20).abs() < 1e-6);
         assert_eq!(obj_tags.user_tags.get("1"), Some(&("Mod".to_owned(), 0x112233)));
         assert_eq!(obj_tags.user_tags.get("2"), Some(&("Friend".to_owned(), 0x445566)));
+    }
+
+    #[test]
+    fn motion_prefs_round_trip_and_defaults() {
+        let def = BoborPrefs::from_json(&serde_json::json!({}));
+        assert_eq!(def.motion_style, AetherMotionStyle::Springy);
+        assert_eq!(def.motion_speed, AetherMotionSpeed::Normal);
+
+        for style in AetherMotionStyle::ALL {
+            for speed in AetherMotionSpeed::ALL {
+                let p = BoborPrefs {
+                    motion_style: style,
+                    motion_speed: speed,
+                    ..Default::default()
+                };
+                let rt = BoborPrefs::from_json(&p.to_json());
+                assert_eq!(rt.motion_style, style);
+                assert_eq!(rt.motion_speed, speed);
+            }
+        }
+        assert_eq!(AetherMotionStyle::from_str("none"), AetherMotionStyle::Off);
+        assert_eq!(AetherMotionSpeed::from_str("slow"), AetherMotionSpeed::Relaxed);
+        assert_eq!(AetherMotionSpeed::from_str("fast"), AetherMotionSpeed::Snappy);
     }
 }

@@ -278,12 +278,18 @@ fn nav_item(id: impl Into<String>, icon: &str, label: impl Into<SharedString>, s
     let group: SharedString = format!("nav-{id}").into();
     let fade_key = phoenix_ui_kit::hover::key(("settings-nav", id.as_str()));
     let hov_key = phoenix_ui_kit::hover::key(("settings-nav-hov", id.as_str()));
+    let bloom_key = phoenix_ui_kit::hover::key(("settings-nav-bloom", id.as_str()));
     let label: SharedString = label.into();
     let spoken = label.clone();
     let base = phoenix_ui_kit::a11y::named(div().tag(|| format!("settings-nav-{id}")).id(eid(id)), gpui::Role::Link, move || spoken)
         .when(phoenix_ui_kit::a11y::on(), |d| d.aria_selected(selected))
         .group(group.clone())
-        .relative();
+        .relative()
+        .children(phoenix_ui_kit::aether_motion::bloom_layer(bloom_key, 10., c(tok(idx::TEXT_STRONG))))
+        .on_mouse_down(gpui::MouseButton::Left, move |ev, window, _| {
+            phoenix_ui_kit::aether_motion::trigger_bloom(bloom_key, ev.position);
+            window.refresh();
+        });
     let base = if selected {
         phoenix_ui_kit::hover::forget(hov_key);
         base.child(phoenix_ui_kit::hover::fade_to(
@@ -355,12 +361,20 @@ fn subnav<H: SettingsViewHost>(rows: Vec<SharedString>, active: usize, cx: &mut 
         .gap(z(track_pad))
         .child(
             div()
+                .relative()
                 .flex_none()
                 .w(z(2.))
                 .h(z(20. * n + row_gap * (n - 1.)))
                 .rounded(z(1.))
                 .bg(c(tok(idx::BACKGROUND_MOD_SUBTLE)))
-                .child(div().mt(z((20. + row_gap) * active as f32)).w_full().h(z(20.)).rounded_full().bg(c(tok(idx::INTERACTIVE_TEXT_ACTIVE)))),
+                .child(phoenix_ui_kit::aether_motion::sliding_vertical_bar(
+                    "settings-subnav",
+                    1,
+                    (20. + row_gap) * active as f32,
+                    20.,
+                    2.,
+                    c(tok(idx::INTERACTIVE_TEXT_ACTIVE)),
+                )),
         )
         .child(div().flex_1().min_w_0().flex().flex_col().gap(z(row_gap)).children(rows.into_iter().enumerate().map(|(i, t)| {
             phoenix_ui_kit::bidi::align(div(), &t)
@@ -1168,7 +1182,11 @@ pub fn render<H: SettingsViewHost>(app: &H, window: &mut Window, cx: &mut Contex
         .max_w(z(1400.))
         .when(inset.is_some(), |d| d.rounded(z(CARD_RADIUS)).border_1().border_color(c(tok(idx::BORDER_SUBTLE))).shadow(phoenix_ui_kit::shadow::shadow_high()))
         .when(inset.is_none(), |d| d.pt(z(phoenix_theme::m::TITLE_BAR_H)))
-        .bg(c(tok(idx::BACKGROUND_BASE_LOWER)))
+        .bg({
+            let mut bg = c(tok(idx::BACKGROUND_BASE_LOWER));
+            bg.a = 1.0;
+            bg
+        })
         .overflow_hidden()
         .occlude()
         .flex()
@@ -1181,7 +1199,11 @@ pub fn render<H: SettingsViewHost>(app: &H, window: &mut Window, cx: &mut Contex
                 .flex()
                 .flex_col()
                 .when_some(inner, |d, r| d.rounded_r(z(r)))
-                .bg(c(tok(idx::BACKGROUND_BASE_LOW)))
+                .bg({
+                    let mut bg = c(tok(idx::BACKGROUND_BASE_LOW));
+                    bg.a = 1.0;
+                    bg
+                })
                 .child(content_header(page_label, s.nested, cx))
                 .child(scrollbar::host(scrollbar::Bar::Auto).flex_1().min_h_0().child(body).children(scrollbar::auto_scrollbar_div(&s.scroll))),
         );

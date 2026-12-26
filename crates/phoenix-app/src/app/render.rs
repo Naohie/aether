@@ -10,6 +10,9 @@ impl Render for PhoenixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         phoenix_shell_ui::frame::sync(self, window, cx);
         self.sync_referer_route();
+        let live_mode = self.prefs.local.live_wallpaper;
+        let live_reduced = self.prefs.local.reduced_motion || crate::ui::settings::effects::reduced_motion();
+        self.particle_layer.update(cx, |layer, cx| layer.sync(live_mode, live_reduced, cx));
         let body = self.root_body(window, cx);
         let body = phoenix_shell_ui::layout::shaken(body, ui::shake::offset(window, crate::ui::settings::effects::reduced_motion()));
         let boot = ui::boot::render(self, window, cx);
@@ -29,7 +32,13 @@ impl Render for PhoenixApp {
                 let (dx, dy) = ui::easter::shake_offset(window);
                 ui::popout_motion::base(div().size_full().relative().left(gpui::px(dx)).top(gpui::px(dy)).child(body))
             })
-            .children(ui::live_wallpaper::particles(&self.prefs.local, window))
+            .when(live_mode != phoenix_backend::types::local_prefs::LiveWallpaperMode::Off, |d| {
+                d.child(
+                    self.particle_layer
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().absolute().inset_0().size_full()),
+                )
+            })
             .children(self.root_layers(boot, window, cx));
         crate::media::lru::scope(root)
     }

@@ -41,6 +41,7 @@ thread_local! {
     static ACTIVE: std::cell::RefCell<Option<ActiveMenu>> = const { std::cell::RefCell::new(None) };
     static HOVER_TICKET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ACTIVE_VIEW: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
+    static MENU_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
 pub fn begin_frame() {
@@ -114,6 +115,7 @@ fn hover_item(depth: u8, index: usize, submenu: bool, w: &mut Window, cx: &App) 
 }
 
 pub fn reset_state() {
+    MENU_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     cancel_hover_switch();
     OPEN_SUB.with(|c| c.set(None));
     HL_ROOT.with(|c| c.set(None));
@@ -533,8 +535,10 @@ fn row(depth: u8, id: (&'static str, usize), label: Option<SharedString>, lit: b
 }
 
 fn row_with(depth: u8, id: (&'static str, usize), label: Option<SharedString>, lit: bool, danger: bool, live: bool) -> gpui::Stateful<gpui::Div> {
+    let row_key = crate::hover::key(("menu-row", depth, id.0, id.1));
     div()
         .id(id)
+        .relative()
         .flex_none()
         .min_h(z(32.))
         .p(z(8.))
@@ -546,6 +550,17 @@ fn row_with(depth: u8, id: (&'static str, usize), label: Option<SharedString>, l
         .line_height(z(18.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(tok(if danger { idx::TEXT_FEEDBACK_CRITICAL } else { idx::TEXT_STRONG })))
+        .when(live, |d| {
+            d.children(crate::aether_motion::bloom_layer(
+                row_key,
+                4.0,
+                c(tok(if danger { idx::TEXT_FEEDBACK_CRITICAL } else { idx::TEXT_STRONG })),
+            ))
+            .on_mouse_down(MouseButton::Left, move |ev, window, _| {
+                crate::aether_motion::trigger_bloom(row_key, ev.position);
+                window.refresh();
+            })
+        })
         .when(lit, |d| {
             d.bg(c(tok(if danger { idx::BACKGROUND_FEEDBACK_MOD_CRITICAL } else { idx::INTERACTIVE_BACKGROUND_HOVER })))
         })
@@ -567,6 +582,14 @@ fn label_box(label: SharedString) -> gpui::Div {
 fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuItem>, dismiss: Dismiss) -> gpui::Stateful<gpui::Div> {
     let hl = if depth == 0 { HL_ROOT.with(|c| c.get()) } else { HL_SUB.with(|c| c.get()) };
     let open_sub = if depth == 0 { OPEN_SUB.with(|c| c.get()) } else { None };
+    let menu_gen = MENU_GEN.with(|g| g.get());
+    let wave = move |ix: usize, el: AnyElement| {
+        if depth == 0 {
+            crate::aether_motion::stagger_item(menu_gen, ix, el)
+        } else {
+            el
+        }
+    };
     let view_max = (VIEW_H.with(|v| v.get()) - 2. * max_h_pad()).max(160.);
     let max_h = if depth == 0 { view_max } else { view_max.min(SUB_MAX_H) };
     let scroll = crate::scrollbar::handle(id);
@@ -628,7 +651,7 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                     );
                 }
                 let dismiss_row = dismiss.clone();
-                row(depth, ("menu-sub", ix), Some(label.clone()), open || lit, danger)
+                let el = row(depth, ("menu-sub", ix), Some(label.clone()), open || lit, danger)
                     .on_click(move |ev, w, cx| {
                         if let Some(action) = &on_click {
                             action(ev, w, cx);
@@ -677,7 +700,8 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                                 c(tok(idx::TEXT_MUTED))
                             }),
                     )
-                    .into_any_element()
+                    .into_any_element();
+                wave(ix, el)
             }
             MenuItem::Check { label, checked, radio, subtext, icon, danger, disabled, dot, on_click } => {
                 let dismiss = dismiss.clone();
@@ -704,7 +728,7 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                         })
                 };
                 let lit = lit && !disabled;
-                row_with(depth, ("menu-check", ix), Some(label.clone()), lit, danger, !disabled)
+                let el = row_with(depth, ("menu-check", ix), Some(label.clone()), lit, danger, !disabled)
                     .when(disabled, |d| d.opacity(0.5).cursor_default())
                     .on_hover(move |h, w, cx| {
                         if *h && !disabled {
@@ -755,7 +779,8 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                             w.refresh();
                         }
                     })
-                    .into_any_element()
+                    .into_any_element();
+                wave(ix, el)
             }
             MenuItem::Disabled { label, icon } => div()
                 .id(("menu-item", ix))
@@ -792,7 +817,7 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                     )
                 });
                 let el = if enabled { row(depth, ("menu-lead", ix), Some(tag_label), lit, false) } else { row_with(depth, ("menu-lead", ix), Some(tag_label), false, false, false).cursor_default().opacity(0.5) };
-                el.when(enabled, |d| {
+                let el = el.when(enabled, |d| {
                     d.on_hover(move |h, w, cx| {
                         if *h {
                             hover_item(depth, ix, false, w, cx);
@@ -809,7 +834,8 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                         dismiss(w, cx);
                     })
                 })
-                .into_any_element()
+                .into_any_element();
+                wave(ix, el)
             }
             MenuItem::Action { label, icon, subtext, danger, trailing, on_click } => {
                 let dismiss = dismiss.clone();
@@ -822,7 +848,7 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                 };
                 let shortcut = icon.as_ref().and_then(|n| n.strip_prefix(KBD)).map(|k| SharedString::from(k.to_owned()));
                 let icon = icon.filter(|n| !n.starts_with(KBD));
-                row(depth, ("menu-item", ix), Some(label.clone()), lit, danger)
+                let el = row(depth, ("menu-item", ix), Some(label.clone()), lit, danger)
                     .on_hover(move |h, w, cx| {
                         if *h {
                             hover_item(depth, ix, false, w, cx);
@@ -857,7 +883,8 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                         on_click(ev, w, cx);
                         dismiss(w, cx);
                     })
-                    .into_any_element()
+                    .into_any_element();
+                wave(ix, el)
             }
         });
     }
@@ -954,7 +981,11 @@ fn place_at(pos: Point<Pixels>, corner: gpui::Anchor, items: Vec<MenuItem>, dism
                 .anchor(corner)
                 .position(pos)
                 .snap_to_window_with_margin(z(VIEWPORT_PAD))
-                .child(panel("context-menu", items, dismiss).tag(|| "menu".into())),
+                .child(crate::aether_motion::menu_enter(
+                    "context-menu-enter",
+                    MENU_GEN.with(|g| g.get()),
+                    div().child(panel("context-menu", items, dismiss).tag(|| "menu".into())),
+                )),
         );
     let layer = match viewport {
         Some(_) => anchored().position(gpui::point(Pixels::ZERO, Pixels::ZERO)).child(backdrop).into_any_element(),

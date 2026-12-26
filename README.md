@@ -29,7 +29,8 @@ It is dual-licensed under Apache-2.0 OR MIT. See [`NOTICE`](NOTICE), [`LICENSE-M
 Everything lives under **Settings → Aether → Theme & Background**:
 
 - **Custom backgrounds:** pick any local `.png`, `.jpg`, `.webp`, or `.gif` image from your PC and use it behind the whole client, with a quick reset if you want to go back.
-- **Live GPU wallpapers:** 5 animated effects drawn on the GPU at 60 FPS (`Dusk Glow`, `Snowfall`, `Rain`, `Fireflies`, and `Starfall`). You can run them on their own or layer them over your own background image, and they pause when the window is unfocused in Game Mode so they don't eat FPS while gaming.
+- **Live GPU wallpapers:** 6 animated effects drawn on the GPU at 60 FPS (`Dusk Glow`, `Snowfall`, `Rain`, `Fireflies`, `Starfall`, and `Butterflies`). You can run them on their own or layer them over your own background image, and they pause when the window is unfocused in Game Mode so they don't eat FPS while gaming.
+- **UI animations:** configurable motion style (`Springy`, `Calm`, `Off`) and speed (`Relaxed`, `Normal`, `Snappy`) for spring-based transitions across panels, menus, and navigation.
 - **Adaptive colors:** Aether can pull the dominant colors from whatever background image you picked and tint the UI and accents to match it.
 - **Glass panels & opacity:** turn on semi-transparent panels so your wallpaper actually shows through, with separate sliders for the background opacity (10% to 100%) and panel opacity (20% to 95%).
 - **Themes & Zen Mode:** 6 theme presets (`Aether Sky`, `Aether Purple`, `Midnight Violet`, `Dusk Plum`, `Adaptive Photo`, `Classic`), custom accent color picker, and Zen Mode (`Ctrl+Shift+Z`) when you want a cleaner view.

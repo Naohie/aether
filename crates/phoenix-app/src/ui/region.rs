@@ -118,7 +118,9 @@ impl Regions {
         }
         let id = self.panels.entity_id();
         USED.with_borrow_mut(|u| u.push(id));
-        self.panels.clone().cached_fit(crate::ui::sidebar::panels_frame(StyleRefinement::default())).into_any_element()
+        crate::ui::sidebar::panels_frame(div())
+            .child(self.panels.clone().cached_fit(fit_style(StyleRefinement::default())))
+            .into_any_element()
     }
 
     pub fn picker(&self) -> AnyElement {
@@ -185,13 +187,7 @@ impl Render for Region {
         let kind = self.kind;
         let el = app.update(cx, |app, cx| match kind {
             Kind::Rail => crate::ui::server_bar::render(app, cx).into_any_element(),
-            Kind::Sidebar => phoenix_ui_kit::hover::ios_enter(
-                "sidebar-enter",
-                app.sel.guild.map_or(0, |g| g.0),
-                12.0,
-                260,
-                div().size_full().child(crate::ui::sidebar::render(app, cx)),
-            ),
+            Kind::Sidebar => div().size_full().child(crate::ui::sidebar::render(app, cx)).into_any_element(),
             Kind::Pane => {
                 let is_call = crate::ui::call_view::active(app) || phoenix_voice_ui::call_access::lobby_channel(app).is_some();
                 let is_non_chat = is_call
@@ -231,8 +227,8 @@ impl Render for Region {
                 None => el,
             },
             Kind::Panels => match crate::media::lru::chat() {
-                Some(cache) => crate::ui::sidebar::panels_frame(gpui::image_cache(cache)).child(el).into_any_element(),
-                None => crate::ui::sidebar::panels_frame(div()).child(el).into_any_element(),
+                Some(cache) => fit_style(gpui::image_cache(cache)).child(el).into_any_element(),
+                None => fit_style(div()).child(el).into_any_element(),
             },
             _ => crate::media::lru::scope(el),
         };

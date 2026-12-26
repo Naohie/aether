@@ -59,22 +59,26 @@ pub fn transition(kind: Kind, side: Side, reduced: bool) -> Option<Transition> {
     }
 }
 
-pub fn popout(id: impl Into<ElementId>, kind: Kind, _side: Side, el: impl IntoElement + 'static) -> AnyElement {
-    let k = kind_for(kind, phoenix_base::prefs::reduced_motion());
+pub fn popout(id: impl Into<ElementId>, kind: Kind, side: Side, el: impl IntoElement + 'static) -> AnyElement {
+    let k = kind_for(kind, !crate::aether_motion::enabled());
     if k == Kind::None {
         return el.into_any_element();
     }
-    let ease = crate::hover::cubic_bezier(
-        crate::hover::IOS_EASE.0,
-        crate::hover::IOS_EASE.1,
-        crate::hover::IOS_EASE.2,
-        crate::hover::IOS_EASE.3,
-    );
+    if !crate::aether_motion::enabled() {
+        return el.into_any_element();
+    }
+    let (ox, oy) = scale_origin(side);
     div()
         .child(el)
-        .with_animation(id, Animation::new(Duration::from_millis(180)), move |d, t| {
-            d.opacity(ease(t.clamp(0.0, 1.0)))
-        })
+        .present_transition(
+            id,
+            Some(
+                Transition::spring(crate::aether_motion::panel_spring())
+                    .origin(ox, oy)
+                    .scale(0.95, 1.)
+                    .opacity(0., 1.),
+            ),
+        )
         .into_any_element()
 }
 
@@ -105,20 +109,18 @@ pub fn backdrop_exit() -> Transition {
 }
 
 pub fn modal_card(id: &'static str, el: impl Styled + IntoElement + 'static) -> AnyElement {
-    if phoenix_base::prefs::reduced_motion() {
+    if !crate::aether_motion::enabled() {
         return el.into_any_element();
     }
     let key = crate::hover::key((id, "card"));
-    let ease = crate::hover::cubic_bezier(
-        crate::hover::IOS_EASE.0,
-        crate::hover::IOS_EASE.1,
-        crate::hover::IOS_EASE.2,
-        crate::hover::IOS_EASE.3,
-    );
-    el.with_animation(
+    el.present_transition(
         ElementId::NamedInteger("modal-card-anim".into(), key),
-        Animation::new(Duration::from_millis(220)),
-        move |d, t| d.opacity(ease(t.clamp(0.0, 1.0))),
+        Some(
+            Transition::spring(crate::aether_motion::panel_spring())
+                .origin(0.5, 0.5)
+                .scale(0.94, 1.0)
+                .opacity(0., 1.),
+        ),
     )
     .into_any_element()
 }

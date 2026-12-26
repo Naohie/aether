@@ -344,33 +344,43 @@ pub fn home<H: RailHost>(app: &H, entity: &Entity<H>) -> AnyElement {
     let hover = hovered(HOME_KEY);
     let pending = app.home_pending();
     let e = entity.clone();
+    let home_bloom = hover::key(("rail-bloom", HOME_KEY));
     a11y::named(row("home", HOME_KEY, entity).tag(|| "guildsnav___home".into()), gpui::Role::TreeItem, || phoenix_i18n::t!("a11y.direct_messages"))
         .when(a11y::on(), |d| d.aria_selected(selected))
+        .on_mouse_down(gpui::MouseButton::Left, move |ev, window, _| {
+            phoenix_ui_kit::aether_motion::trigger_hop(HOME_KEY);
+            phoenix_ui_kit::aether_motion::trigger_bloom(home_bloom, ev.position);
+            window.refresh();
+        })
         .on_click(move |_, _, cx| e.update(cx, |a, cx| a.home_click(cx)))
         .child(pill(HOME_KEY, selected, hover, false))
-        .child(masked(
-            ICON,
-            false,
-            div()
-                .size(z(ICON))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(z(ICON_RADIUS))
-                .node("button", || "rail-home-icon".into())
-                .relative()
-                .child(hover::fade_to(
-                    hover::key(("rail-tile", HOME_KEY)),
-                    selected || hover,
-                    c(Palette::GUILD_ICON_BG),
-                    c(Palette::BLURPLE),
-                    150,
-                    hover::EASE_OUT,
-                    ICON_RADIUS,
-                ))
-                .child(hover::eased_fade(hover::key(("rail-tile", HOME_KEY)), 150, hover::EASE_OUT, svg().path(phoenix_theme::icons::path("discord-logo")).size(z(24.)).flex_none(), |s, t| s.text_color(hover::mix(c(Palette::TEXT_NORMAL), gpui::white(), t)))),
-            None,
-            count(pending),
+        .child(phoenix_ui_kit::aether_motion::hop_wrap(
+            HOME_KEY,
+            masked(
+                ICON,
+                false,
+                div()
+                    .size(z(ICON))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(z(ICON_RADIUS))
+                    .node("button", || "rail-home-icon".into())
+                    .relative()
+                    .child(hover::fade_to(
+                        hover::key(("rail-tile", HOME_KEY)),
+                        selected || hover,
+                        c(Palette::GUILD_ICON_BG),
+                        c(Palette::BLURPLE),
+                        150,
+                        hover::EASE_OUT,
+                        ICON_RADIUS,
+                    ))
+                    .children(phoenix_ui_kit::aether_motion::bloom_layer(home_bloom, ICON_RADIUS, gpui::white()))
+                    .child(hover::eased_fade(hover::key(("rail-tile", HOME_KEY)), 150, hover::EASE_OUT, svg().path(phoenix_theme::icons::path("discord-logo")).size(z(24.)).flex_none(), |s, t| s.text_color(hover::mix(c(Palette::TEXT_NORMAL), gpui::white(), t)))),
+                None,
+                count(pending),
+            ).into_any_element(),
         ))
         .when(hover, |d| d.child(right_tooltip(app.home_label(), ICON)))
         .into_any_element()
@@ -384,35 +394,45 @@ pub fn favorites<H: RailHost>(app: &H, entity: &Entity<H>) -> Option<AnyElement>
     let hover = hovered(FAVORITES_KEY);
     let (unread, mentions) = app.favorites_badge();
     let e = entity.clone();
+    let fav_bloom = hover::key(("rail-bloom", FAVORITES_KEY));
     Some(
         row("favorites", FAVORITES_KEY, entity)
             .tag(|| "guildsnav___favorites".into())
+            .on_mouse_down(gpui::MouseButton::Left, move |ev, window, _| {
+                phoenix_ui_kit::aether_motion::trigger_hop(FAVORITES_KEY);
+                phoenix_ui_kit::aether_motion::trigger_bloom(fav_bloom, ev.position);
+                window.refresh();
+            })
             .on_click(move |_, _, cx| e.update(cx, |a, cx| a.open_favorites(cx)))
             .on_mouse_down(gpui::MouseButton::Right, |ev, w, _| H::open_rail_menu(RailMenu::Favorites, ev.position, w))
             .child(pill(FAVORITES_KEY, selected, hover, unread))
-            .child(masked(
-                ICON,
-                false,
-                div()
-                    .size(z(ICON))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(z(ICON_RADIUS))
-                    .node("button", || "rail-favorites-icon".into())
-                    .relative()
-                    .child(hover::fade_to(
-                        hover::key(("rail-tile", FAVORITES_KEY)),
-                        selected || hover,
-                        c(Palette::GUILD_ICON_BG),
-                        c(Palette::BLURPLE),
-                        150,
-                        hover::EASE_OUT,
-                        ICON_RADIUS,
-                    ))
-                    .child(hover::eased_fade(hover::key(("rail-tile", FAVORITES_KEY)), 150, hover::EASE_OUT, svg().path(phoenix_theme::icons::path("star")).size(z(20.)).flex_none(), |s, t| s.text_color(hover::mix(c(Palette::TEXT_NORMAL), gpui::white(), t)))),
-                None,
-                count(mentions),
+            .child(phoenix_ui_kit::aether_motion::hop_wrap(
+                FAVORITES_KEY,
+                masked(
+                    ICON,
+                    false,
+                    div()
+                        .size(z(ICON))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(z(ICON_RADIUS))
+                        .node("button", || "rail-favorites-icon".into())
+                        .relative()
+                        .child(hover::fade_to(
+                            hover::key(("rail-tile", FAVORITES_KEY)),
+                            selected || hover,
+                            c(Palette::GUILD_ICON_BG),
+                            c(Palette::BLURPLE),
+                            150,
+                            hover::EASE_OUT,
+                            ICON_RADIUS,
+                        ))
+                        .children(phoenix_ui_kit::aether_motion::bloom_layer(fav_bloom, ICON_RADIUS, gpui::white()))
+                        .child(hover::eased_fade(hover::key(("rail-tile", FAVORITES_KEY)), 150, hover::EASE_OUT, svg().path(phoenix_theme::icons::path("star")).size(z(20.)).flex_none(), |s, t| s.text_color(hover::mix(c(Palette::TEXT_NORMAL), gpui::white(), t)))),
+                    None,
+                    count(mentions),
+                ).into_any_element(),
             ))
             .when(hover, |d| d.child(right_tooltip_with(phoenix_i18n::t!("fav.title"), tooltip_rows(app, &app.favorites_tooltip()), ICON)))
             .into_any_element(),
@@ -511,6 +531,7 @@ pub fn guild<H: RailHost>(app: &H, entity: &Entity<H>, g: &Guild, folder: Option
             .child(guild_icon_content(&g.icon, &g.acronym, ICON, [rest_r; 4], hover))
             .into_any_element()
     };
+    let guild_bloom = hover::key(("rail-bloom", id.0));
     drop_target(
         row(("guild", id.0), id.0, entity)
             .active(|s| s.opacity(0.84))
@@ -522,6 +543,11 @@ pub fn guild<H: RailHost>(app: &H, entity: &Entity<H>, g: &Guild, folder: Option
     )
         .map(|d| a11y::named(d, gpui::Role::TreeItem, || crate::a11y::guild(&g.name, g.mentions, g.unread, app.guild_media(g.id))))
         .when(a11y::on(), |d| d.aria_selected(selected).aria_level(if folder.is_some() { 2 } else { 1 }))
+        .on_mouse_down(gpui::MouseButton::Left, move |ev, window, _| {
+            phoenix_ui_kit::aether_motion::trigger_hop(id.0);
+            phoenix_ui_kit::aether_motion::trigger_bloom(guild_bloom, ev.position);
+            window.refresh();
+        })
         .on_click(move |_, _, cx| e.update(cx, |app, cx| app.navigate(Nav::Guild(id), cx)))
         .on_mouse_down(gpui::MouseButton::Right, move |ev, w, _| {
             H::open_rail_menu(RailMenu::Guild(id), ev.position, w)
@@ -531,8 +557,17 @@ pub fn guild<H: RailHost>(app: &H, entity: &Entity<H>, g: &Guild, folder: Option
             if rail_dnd::dragging() == Some(RailNode::Guild(id)) {
                 return d.child(drag_placeholder(false));
             }
+            let icon_with_bloom = div()
+                .relative()
+                .size(z(ICON))
+                .child(icon_box)
+                .children(phoenix_ui_kit::aether_motion::bloom_layer(guild_bloom, rest_r, gpui::white()))
+                .into_any_element();
             d.child(pill(id.0, selected, hover, g.unread))
-                .child(masked(ICON, false, icon_box, voice_badge(app.guild_media(g.id)), count(g.mentions)))
+                .child(phoenix_ui_kit::aether_motion::hop_wrap(
+                    id.0,
+                    masked(ICON, false, icon_with_bloom, voice_badge(app.guild_media(g.id)), count(g.mentions)).into_any_element(),
+                ))
                 .when(hover, |d| d.child(right_tooltip_el(guild_tooltip_name(app, g), guild_tooltip_extra(app, g), ICON)))
         })
         .into_any_element()

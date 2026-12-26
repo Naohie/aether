@@ -215,7 +215,7 @@ pub fn ios_enter(slot_id: &'static str, content_key: u64, _dy: f32, ms: u64, el:
     use gpui::{AnimationExt, IntoElement};
     static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let base = *BASE.get_or_init(std::time::Instant::now);
-    let reduced = phoenix_base::prefs::reduced_motion();
+    let enabled = crate::aether_motion::enabled();
     let now = std::time::Instant::now();
     let started_at = IOS_ENTER.with(|map| {
         let mut m = map.borrow_mut();
@@ -227,9 +227,9 @@ pub fn ios_enter(slot_id: &'static str, content_key: u64, _dy: f32, ms: u64, el:
             }
         }
     });
-    let dur = std::time::Duration::from_millis(ms);
+    let dur = crate::aether_motion::scaled_duration(ms.min(160) as f32);
     let elapsed = started_at.elapsed();
-    if !reduced && elapsed < dur {
+    if enabled && !dur.is_zero() && elapsed < dur {
         let rem = dur.saturating_sub(elapsed);
         let done = elapsed.as_secs_f32() / dur.as_secs_f32().max(0.001);
         let ease = cubic_bezier(IOS_EASE.0, IOS_EASE.1, IOS_EASE.2, IOS_EASE.3);
@@ -240,7 +240,7 @@ pub fn ios_enter(slot_id: &'static str, content_key: u64, _dy: f32, ms: u64, el:
                 gpui::Animation::new(rem),
                 move |d, t| {
                     let y = ease((done + (1.0 - done) * t).clamp(0.0, 1.0));
-                    let op = 0.20 + 0.80 * y;
+                    let op = 0.82 + 0.18 * y;
                     d.opacity(op)
                 },
             )

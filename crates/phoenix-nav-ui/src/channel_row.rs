@@ -148,6 +148,7 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
     let label = p.a11y_label;
     let status_text = p.status_text;
     let row_hover_key = hover::key(("chrow-hover", id.0));
+    let row_bloom_key = hover::key(("chrow-bloom", id.0));
     let row_base = a11y::named(div().id(("chrow", id.0)), if is_voice { gpui::Role::Button } else { gpui::Role::Link }, || label)
         .when(a11y::on(), |d| d.aria_selected(selected))
         .group(group)
@@ -200,6 +201,7 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
         )
         .child(
             row_base
+                .children(phoenix_ui_kit::aether_motion::bloom_layer(row_bloom_key, 10., t(idx::TEXT_STRONG)))
                 .children(p.deco_guard)
                 .on_hover({
                     let e = e.clone();
@@ -217,8 +219,10 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
                 })
                 .on_mouse_down(gpui::MouseButton::Left, {
                     let e = e.clone();
-                    move |_, _, cx| {
+                    move |ev, window, cx| {
+                        phoenix_ui_kit::aether_motion::trigger_bloom(row_bloom_key, ev.position);
                         let closed = crate::thread_more::close();
+                        window.refresh();
                         e.update(cx, |a, cx| {
                             a.preload_channel(id, cx);
                             if closed {
