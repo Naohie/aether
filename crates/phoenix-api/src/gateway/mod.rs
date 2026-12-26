@@ -405,11 +405,12 @@ impl GatewayHandle {
         self.send(GatewayCommand::Raw { op: op::REQUEST_CHANNEL_INFO, d: json!({ "guild_id": guild, "fields": fields }) })
     }
 
-    pub fn stream_create(&self, guild: GuildId, channel: ChannelId, region: Option<&str>) -> crate::Result<()> {
-        self.send(GatewayCommand::Raw {
-            op: 18,
-            d: json!({ "type": "guild", "guild_id": guild.0.to_string(), "channel_id": channel.0.to_string(), "preferred_region": region }),
-        })
+    pub fn stream_create(&self, guild: Option<GuildId>, channel: ChannelId, region: Option<&str>) -> crate::Result<()> {
+        let d = match guild {
+            Some(g) => json!({ "type": "guild", "guild_id": g.0.to_string(), "channel_id": channel.0.to_string(), "preferred_region": region }),
+            None => json!({ "type": "call", "guild_id": serde_json::Value::Null, "channel_id": channel.0.to_string(), "preferred_region": region }),
+        };
+        self.send(GatewayCommand::Raw { op: 18, d })
     }
 
     pub fn stream_watch(&self, stream_key: &str) -> crate::Result<()> {

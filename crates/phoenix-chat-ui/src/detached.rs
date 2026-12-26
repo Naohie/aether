@@ -60,6 +60,9 @@ pub fn jump_around<H: HistoryHost>(app: &mut H, channel: Id, id: Id, cx: &mut Co
 fn request_around<H: HistoryHost>(app: &mut H, channel: Id, id: Id, offset: Option<u32>, cx: &mut Context<H>) {
     let Some(e) = app.history(channel) else { return };
     if e.loading {
+        if offset.is_none() {
+            app.chat_mut().pending_jump = Some((channel, id));
+        }
         return;
     }
     app.history_entry(channel).loading = true;
@@ -70,21 +73,42 @@ fn request_around<H: HistoryHost>(app: &mut H, channel: Id, id: Id, offset: Opti
             if a.history(channel).is_some() {
                 a.history_entry(channel).loading = false;
             }
+            let pending = a.chat().pending_jump;
+            if let Some((pc, pid)) = pending
+                && pc == channel
+                && pid != id
+            {
+                a.resume_pending_jump(channel, cx);
+                return;
+            }
             if page.is_empty() || a.selected_channel() != Some(channel) {
+                if pending.is_some_and(|(pc, _)| pc == channel) {
+                    a.resume_pending_jump(channel, cx);
+                }
                 return;
             }
             let found = page.iter().position(|m| m.id == id);
             if offset.is_some() && (found.is_none() || !a.chat_at_bottom()) {
+                if pending.is_some_and(|(pc, _)| pc == channel) {
+                    a.resume_pending_jump(channel, cx);
+                }
                 return;
             }
+            let page_len = page.len();
             set_detached_page(a, channel, page);
             if let Some(ix) = found {
                 if let Some(offset) = offset {
                     a.message_list().scroll_to(ListOffset { item_ix: ix + 1, offset_in_item: px(offset as f32) });
                 } else {
-                    a.message_list().scroll_to_reveal_item(ix + 1);
+                    a.message_list().scroll_to(ListOffset { item_ix: ix + 1, offset_in_item: px(0.) });
+                    if ix + 1 < page_len {
+                        a.set_chat_at_bottom(false);
+                    }
                     a.flash(id, cx);
                 }
+            }
+            if a.chat().pending_jump.is_some_and(|(pc, pid)| pc == channel && pid == id) {
+                a.chat_mut().pending_jump = None;
             }
             cx.notify();
         });

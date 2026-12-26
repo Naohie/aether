@@ -74,7 +74,7 @@ pub fn builder() -> ClientBuilder {
         .platform(wreq_util::Platform::Linux)
         .headers(false)
         .build();
-    Client::builder().emulation(emulation)
+    Client::builder().emulation(emulation).http1_only()
 }
 
 #[cfg(not(feature = "chrome-tls"))]

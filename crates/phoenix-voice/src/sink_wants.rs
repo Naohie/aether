@@ -198,6 +198,7 @@ pub fn wants_json(w: &Wants) -> Value {
 #[derive(Debug, Default)]
 pub struct GoLiveWants {
     ssrc: Option<u32>,
+    other_ssrcs: Vec<u32>,
     size: (u32, u32),
     zoom: f32,
     incoming_video: bool,
@@ -206,11 +207,17 @@ pub struct GoLiveWants {
 
 impl GoLiveWants {
     pub fn new() -> Self {
-        Self { zoom: 1.0, incoming_video: true, ..Default::default() }
+        Self { size: (1280, 720), zoom: 1.0, incoming_video: true, ..Default::default() }
     }
 
     pub fn set_stream(&mut self, layers: &[Layer]) {
-        self.ssrc = layers.first().map(|l| l.ssrc);
+        let next = layers.iter().max_by_key(|l| l.quality).map(|l| l.ssrc);
+        let others: Vec<u32> = layers.iter().map(|l| l.ssrc).filter(|s| Some(*s) != next).collect();
+        if next != self.ssrc || others != self.other_ssrcs || next.is_none() {
+            self.ssrc = next;
+            self.other_ssrcs = others;
+            self.latest = None;
+        }
     }
 
     pub fn set_size(&mut self, width: u32, height: u32, zoom: f32) {
@@ -223,8 +230,12 @@ impl GoLiveWants {
     }
 
     pub fn compute(&self) -> Option<Value> {
-        let key = self.ssrc?.to_string();
+        let ssrc = self.ssrc?;
+        let key = ssrc.to_string();
         let mut m = Map::new();
+        for &other in &self.other_ssrcs {
+            m.insert(other.to_string(), json!(0));
+        }
         if !self.incoming_video {
             m.insert(key, json!(0));
             return Some(Value::Object(m));
@@ -337,14 +348,17 @@ mod tests {
     fn go_live_requests_the_stream_with_its_pixel_count() {
         let mut g = GoLiveWants::new();
         assert_eq!(g.update(), None);
-        g.set_stream(&[layer(77, 100)]);
-        assert_eq!(g.update(), Some(json!({"77": 100, "pixelCounts": {"77": 0}})));
-        g.set_size(1280, 720, 1.0);
-        assert_eq!(g.update(), Some(json!({"77": 100, "pixelCounts": {"77": 921600}})));
+        g.set_stream(&[layer(50, 50), layer(77, 100)]);
+        assert_eq!(g.update(), Some(json!({"50": 0, "77": 100, "pixelCounts": {"77": 921600}})));
         assert_eq!(g.update(), None);
+        // Pause -> resume re-emits OP 15 for the same layer.
+        g.set_stream(&[]);
+        assert_eq!(g.update(), None);
+        g.set_stream(&[layer(50, 50), layer(77, 100)]);
+        assert_eq!(g.update(), Some(json!({"50": 0, "77": 100, "pixelCounts": {"77": 921600}})));
         g.set_size(1280, 720, 2.0);
-        assert_eq!(g.compute(), Some(json!({"77": 100, "pixelCounts": {"77": 3686400}})));
+        assert_eq!(g.compute(), Some(json!({"50": 0, "77": 100, "pixelCounts": {"77": 3686400}})));
         g.set_incoming_video(false);
-        assert_eq!(g.compute(), Some(json!({"77": 0})));
+        assert_eq!(g.compute(), Some(json!({"50": 0, "77": 0})));
     }
 }

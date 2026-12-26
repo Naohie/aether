@@ -1,4 +1,4 @@
-use gpui::{AnyElement, App, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, svg};
+use gpui::{AnimationExt, AnyElement, App, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, svg};
 use phoenix_host::Nav;
 use phoenix_model::{Guild, Id, ImageRef};
 use phoenix_theme::{Palette, c, generated::idx, m, tok, z};
@@ -451,18 +451,75 @@ pub fn guild<H: RailHost>(app: &H, entity: &Entity<H>, g: &Guild, folder: Option
     let active = selected || hover;
     let e = entity.clone();
     let drag = DraggedGuild { node: RailNode::Guild(id), icon: g.icon.clone(), acronym: g.acronym.clone(), folder: None };
+    let rest_r = if active { ICON_RADIUS } else { ICON / 2.0 };
     let icon_box = div()
         .size(z(ICON))
         .flex()
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .rounded(z(ICON_RADIUS))
+        .when(active, |d| {
+            d.shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0.58, 0.75, 0.72, 0.30),
+                offset: gpui::point(z(0.), z(4.)),
+                blur_radius: z(12.),
+                spread_radius: gpui::px(0.),
+                inset: false,
+            }])
+        })
         .when(!has_icon, |d| d.bg(c(if active { Palette::BLURPLE } else { Palette::GUILD_ICON_BG })))
         .text_color(if active && !has_icon { gpui::white() } else { c(Palette::TEXT_NORMAL) })
-        .node("button", move || format!("rail-guild-icon-{}", id.0))
-        .child(guild_inner(g, ICON, [ICON_RADIUS; 4], hover));
-    drop_target(row(("guild", id.0), id.0, entity).tag(move || format!("guildsnav___{}", id.0)), RailNode::Guild(id), folder, last, entity)
+        .node("button", move || format!("rail-guild-icon-{}", id.0));
+    let morph_k = hover::key(("rail-morph", id.0));
+    let (r_from, r_to, morph_at) = {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::time::Instant;
+        thread_local! {
+            static RAIL_RADII: RefCell<HashMap<u64, (f32, f32, Instant)>> = RefCell::new(HashMap::new());
+        }
+        RAIL_RADII.with(|m| {
+            let mut m = m.borrow_mut();
+            let e = m.entry(morph_k).or_insert((rest_r, rest_r, Instant::now()));
+            if (e.1 - rest_r).abs() > 0.01 {
+                *e = (e.1, rest_r, Instant::now());
+            }
+            *e
+        })
+    };
+    let morph_ms = phoenix_base::prefs::motion(260);
+    let reduced = phoenix_base::prefs::reduced_motion();
+    let icon_box = if !reduced && (r_from - r_to).abs() > 0.01 && morph_at.elapsed() < morph_ms {
+        let rem = morph_ms.saturating_sub(morph_at.elapsed());
+        let done = 1.0 - (rem.as_secs_f32() / morph_ms.as_secs_f32().max(0.001));
+        let ease = hover::cubic_bezier(hover::IOS_EASE.0, hover::IOS_EASE.1, hover::IOS_EASE.2, hover::IOS_EASE.3);
+        let icon_ref = g.icon.clone();
+        let acronym = g.acronym.clone();
+        icon_box
+            .with_animation(
+                ElementId::NamedInteger("guild-morph".into(), id.0 ^ (if active { 1 } else { 0 })),
+                gpui::Animation::new(rem),
+                move |d, t| {
+                    let r = r_from + (r_to - r_from) * ease((done + (1. - done) * t).clamp(0., 1.));
+                    d.rounded(z(r)).child(guild_icon_content(&icon_ref, &acronym, ICON, [r; 4], hover))
+                },
+            )
+            .into_any_element()
+    } else {
+        icon_box
+            .rounded(z(rest_r))
+            .child(guild_icon_content(&g.icon, &g.acronym, ICON, [rest_r; 4], hover))
+            .into_any_element()
+    };
+    drop_target(
+        row(("guild", id.0), id.0, entity)
+            .active(|s| s.opacity(0.84))
+            .tag(move || format!("guildsnav___{}", id.0)),
+        RailNode::Guild(id),
+        folder,
+        last,
+        entity,
+    )
         .map(|d| a11y::named(d, gpui::Role::TreeItem, || crate::a11y::guild(&g.name, g.mentions, g.unread, app.guild_media(g.id))))
         .when(a11y::on(), |d| d.aria_selected(selected).aria_level(if folder.is_some() { 2 } else { 1 }))
         .on_click(move |_, _, cx| e.update(cx, |app, cx| app.navigate(Nav::Guild(id), cx)))

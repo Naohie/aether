@@ -1,5 +1,5 @@
 use phoenix_theme::z;
-use gpui::{AnyElement, CubicBezier, ElementId, IntoElement, PresentTransitionExt, Transition, point, px};
+use gpui::{Animation, AnimationExt, AnyElement, CubicBezier, ElementId, IntoElement, ParentElement, PresentTransitionExt, Styled, Transition, div, point, px};
 use std::time::{Duration, Instant};
 
 pub const EASE_OUT: CubicBezier = CubicBezier(0.0, 0.0, 0.58, 1.0);
@@ -59,9 +59,23 @@ pub fn transition(kind: Kind, side: Side, reduced: bool) -> Option<Transition> {
     }
 }
 
-pub fn popout(id: impl Into<ElementId>, kind: Kind, side: Side, el: impl IntoElement + 'static) -> AnyElement {
-    let t = transition(kind, side, phoenix_base::prefs::reduced_motion());
-    el.present_transition(id, t).into_any_element()
+pub fn popout(id: impl Into<ElementId>, kind: Kind, _side: Side, el: impl IntoElement + 'static) -> AnyElement {
+    let k = kind_for(kind, phoenix_base::prefs::reduced_motion());
+    if k == Kind::None {
+        return el.into_any_element();
+    }
+    let ease = crate::hover::cubic_bezier(
+        crate::hover::IOS_EASE.0,
+        crate::hover::IOS_EASE.1,
+        crate::hover::IOS_EASE.2,
+        crate::hover::IOS_EASE.3,
+    );
+    div()
+        .child(el)
+        .with_animation(id, Animation::new(Duration::from_millis(180)), move |d, t| {
+            d.opacity(ease(t.clamp(0.0, 1.0)))
+        })
+        .into_any_element()
 }
 
 pub fn side_of(anchor: f32, popout_start: f32) -> Side {
@@ -90,17 +104,42 @@ pub fn backdrop_exit() -> Transition {
     Transition::spring(MODAL_ENTER).opacity(1., 0.)
 }
 
-pub fn modal_card(id: &'static str, el: impl IntoElement + 'static) -> AnyElement {
-    let reduced = phoenix_base::prefs::reduced_motion();
-    el.present_transition(ElementId::NamedInteger("modal-card-pt".into(), crate::hover::key((id, "card"))), Some(modal_enter(reduced)))
-        .on_exit(crate::hover::key((id, "card")), modal_exit(reduced))
-        .into_any_element()
+pub fn modal_card(id: &'static str, el: impl Styled + IntoElement + 'static) -> AnyElement {
+    if phoenix_base::prefs::reduced_motion() {
+        return el.into_any_element();
+    }
+    let key = crate::hover::key((id, "card"));
+    let ease = crate::hover::cubic_bezier(
+        crate::hover::IOS_EASE.0,
+        crate::hover::IOS_EASE.1,
+        crate::hover::IOS_EASE.2,
+        crate::hover::IOS_EASE.3,
+    );
+    el.with_animation(
+        ElementId::NamedInteger("modal-card-anim".into(), key),
+        Animation::new(Duration::from_millis(220)),
+        move |d, t| d.opacity(ease(t.clamp(0.0, 1.0))),
+    )
+    .into_any_element()
 }
 
-pub fn modal_backdrop(id: &'static str, el: impl IntoElement + 'static) -> AnyElement {
-    el.present_transition(ElementId::NamedInteger("modal-backdrop-pt".into(), crate::hover::key((id, "backdrop"))), Some(backdrop_enter()))
-        .on_exit(crate::hover::key((id, "backdrop")), backdrop_exit())
-        .into_any_element()
+pub fn modal_backdrop(id: &'static str, el: impl Styled + IntoElement + 'static) -> AnyElement {
+    if phoenix_base::prefs::reduced_motion() {
+        return el.into_any_element();
+    }
+    let key = crate::hover::key((id, "backdrop"));
+    let ease = crate::hover::cubic_bezier(
+        crate::hover::IOS_EASE.0,
+        crate::hover::IOS_EASE.1,
+        crate::hover::IOS_EASE.2,
+        crate::hover::IOS_EASE.3,
+    );
+    el.with_animation(
+        ElementId::NamedInteger("modal-backdrop-anim".into(), key),
+        Animation::new(Duration::from_millis(220)),
+        move |d, t| d.opacity(ease(t.clamp(0.0, 1.0))),
+    )
+    .into_any_element()
 }
 
 pub const LAYER_SPRING: gpui::SpringConfig = gpui::SpringConfig::new(447.4, 31., 1.);
@@ -150,10 +189,23 @@ pub fn base(el: impl IntoElement + 'static) -> AnyElement {
     el.present_transition("base-layer", base_layer(open, at, phoenix_base::prefs::reduced_motion())).into_any_element()
 }
 
-pub fn layer(id: &'static str, el: impl IntoElement + 'static) -> AnyElement {
-    let reduced = phoenix_base::prefs::reduced_motion();
+pub fn layer(id: &'static str, el: impl Styled + IntoElement + 'static) -> AnyElement {
+    if phoenix_base::prefs::reduced_motion() {
+        return el.into_any_element();
+    }
     let key = crate::hover::key((id, "layer"));
-    el.present_transition(ElementId::NamedInteger("layer-pt".into(), key), Some(layer_enter(reduced))).on_exit(key, layer_exit(reduced)).into_any_element()
+    let ease = crate::hover::cubic_bezier(
+        crate::hover::IOS_EASE.0,
+        crate::hover::IOS_EASE.1,
+        crate::hover::IOS_EASE.2,
+        crate::hover::IOS_EASE.3,
+    );
+    el.with_animation(
+        ElementId::NamedInteger("layer-anim".into(), key),
+        Animation::new(Duration::from_millis(220)),
+        move |d, t| d.opacity(ease(t.clamp(0.0, 1.0))),
+    )
+    .into_any_element()
 }
 
 pub fn base_layer(open: bool, at: Instant, reduced: bool) -> Option<Transition> {

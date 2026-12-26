@@ -31,7 +31,7 @@ type HeightKey = (u64, u32, u32);
 
 thread_local! {
     static HEIGHTS: RefCell<HashMap<HeightKey, f32>> = RefCell::new(HashMap::new());
-    static HINTED: Cell<(u64, u32, usize)> = const { Cell::new((0, 0, usize::MAX)) };
+    static HINTED: Cell<(u64, u32, usize, u64)> = const { Cell::new((0, 0, usize::MAX, 0)) };
     static PENDING: RefCell<Vec<std::ops::Range<usize>>> = const { RefCell::new(Vec::new()) };
     static KEEP: Cell<Option<Keep>> = const { Cell::new(None) };
     static TOP_ROW: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
@@ -157,11 +157,12 @@ pub fn measure_ahead<H: RowsHost>(entity: Entity<H>, render: RenderRow<H>) -> An
                 }
                 seen < reach
             });
+            let first_id = keys.get(1).copied().flatten().unwrap_or(0);
             let pending = PENDING.take();
-            let (seen_channel, seen_width, seen_count) = HINTED.get();
-            let full = seen_channel != channel.0 || seen_width != width || (seen_count != count && pending.is_empty());
+            let (seen_channel, seen_width, seen_count, seen_first) = HINTED.get();
+            let full = seen_channel != channel.0 || seen_width != width || seen_first != first_id || (seen_count != count && pending.is_empty());
             if full || !pending.is_empty() || seen_count != count {
-                HINTED.set((channel.0, width, count));
+                HINTED.set((channel.0, width, count, first_id));
                 let ranges: Vec<std::ops::Range<usize>> = if full { std::iter::once(0..count).collect() } else { pending };
                 let mut measured = vec![false; count];
                 list.visit_item_heights(top.item_ix..count, |ix, h| {

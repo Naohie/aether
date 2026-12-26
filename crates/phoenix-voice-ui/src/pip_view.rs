@@ -15,7 +15,7 @@ use crate::pip::*;
 use crate::video::VideoImage;
 use crate::voice_row::VoiceRowHost;
 
-pub trait PipHost: VoiceRowHost {
+pub trait PipHost: VoiceRowHost + crate::panel_host::VoicePanelHost {
     fn pip_tile_color(&self, user: Id) -> Hsla;
     fn stream_image(owner: Id, own: bool) -> Option<VideoImage>;
     fn camera_image() -> Option<VideoImage>;

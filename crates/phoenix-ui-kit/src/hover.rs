@@ -86,11 +86,15 @@ pub fn set_hover(key: u64, over: bool) -> bool {
     })
 }
 
+pub fn notify_hover(key: u64, over: bool, window: &mut gpui::Window, cx: &mut gpui::App) {
+    if set_hover(key, over) {
+        redraw(key, window, cx);
+    }
+}
+
 pub fn track(el: gpui::Stateful<Div>, key: u64) -> gpui::Stateful<Div> {
     el.child(hover_guard(key)).on_hover(move |over, window, cx| {
-        if set_hover(key, *over) {
-            redraw(key, window, cx);
-        }
+        notify_hover(key, *over, window, cx);
     })
 }
 
@@ -159,7 +163,10 @@ pub fn fade_layer_pressed(
     curve: gpui::CubicBezier,
     radius: f32,
 ) -> gpui::AnyElement {
-    use gpui::{IntoElement, PresentTransitionExt};
+    use gpui::{AnimationExt, IntoElement};
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(std::time::Instant::now);
+    let reduced = phoenix_base::prefs::reduced_motion();
     let state = HOVER.with(|h| h.borrow().get(&key).copied());
     let on = state.is_some_and(|s| s.0);
     let (from, to) = if on { (rest, hover) } else { (hover, rest) };
@@ -167,11 +174,27 @@ pub fn fade_layer_pressed(
     if let Some((group, col)) = pressed {
         layer = layer.group_active(group, move |s| s.bg(col));
     }
-    let t = state.and_then(|(_, at)| {
-        (at.elapsed().as_millis() < ms as u128)
-            .then(|| gpui::Transition::ease(std::time::Duration::from_millis(ms), curve).start(at).background(from, to))
-    });
-    layer.present_transition(gpui::ElementId::NamedInteger("fade-pt".into(), key), t).into_any_element()
+    let dur = std::time::Duration::from_millis(ms);
+    if let Some((_, at)) = state {
+        let elapsed = at.elapsed();
+        if !reduced && elapsed < dur {
+            let rem = dur.saturating_sub(elapsed);
+            let done = elapsed.as_secs_f32() / dur.as_secs_f32().max(0.001);
+            let ease = cubic_bezier(curve.0, curve.1, curve.2, curve.3);
+            let start = at.saturating_duration_since(base).as_nanos() as u64;
+            return layer
+                .with_animation(
+                    gpui::ElementId::NamedInteger("fade-anim".into(), key ^ start),
+                    gpui::Animation::new(rem),
+                    move |d, t| {
+                        let y = ease((done + (1.0 - done) * t).clamp(0.0, 1.0));
+                        d.bg(mix(from, to, y))
+                    },
+                )
+                .into_any_element();
+        }
+    }
+    layer.into_any_element()
 }
 
 pub const EASE_OUT_QUAD: gpui::CubicBezier = gpui::CubicBezier(0.25, 0.46, 0.45, 0.94);
@@ -180,7 +203,51 @@ pub const EASE: gpui::CubicBezier = gpui::CubicBezier(0.25, 0.1, 0.25, 1.);
 
 pub const EASE_OUT: gpui::CubicBezier = gpui::CubicBezier(0., 0., 0.58, 1.);
 
+pub const IOS_EASE: gpui::CubicBezier = gpui::CubicBezier(0.22, 1.0, 0.36, 1.0);
+
 pub const EASE_IN_OUT: gpui::CubicBezier = gpui::CubicBezier(0.42, 0., 0.58, 1.);
+
+thread_local! {
+    static IOS_ENTER: std::cell::RefCell<std::collections::HashMap<&'static str, (u64, std::time::Instant)>> = Default::default();
+}
+
+pub fn ios_enter(slot_id: &'static str, content_key: u64, _dy: f32, ms: u64, el: Div) -> gpui::AnyElement {
+    use gpui::{AnimationExt, IntoElement};
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(std::time::Instant::now);
+    let reduced = phoenix_base::prefs::reduced_motion();
+    let now = std::time::Instant::now();
+    let started_at = IOS_ENTER.with(|map| {
+        let mut m = map.borrow_mut();
+        match m.get(slot_id).copied() {
+            Some((k, at)) if k == content_key => at,
+            _ => {
+                m.insert(slot_id, (content_key, now));
+                now
+            }
+        }
+    });
+    let dur = std::time::Duration::from_millis(ms);
+    let elapsed = started_at.elapsed();
+    if !reduced && elapsed < dur {
+        let rem = dur.saturating_sub(elapsed);
+        let done = elapsed.as_secs_f32() / dur.as_secs_f32().max(0.001);
+        let ease = cubic_bezier(IOS_EASE.0, IOS_EASE.1, IOS_EASE.2, IOS_EASE.3);
+        let start = started_at.saturating_duration_since(base).as_nanos() as u64;
+        return el
+            .with_animation(
+                gpui::ElementId::NamedInteger(slot_id.into(), content_key ^ start),
+                gpui::Animation::new(rem),
+                move |d, t| {
+                    let y = ease((done + (1.0 - done) * t).clamp(0.0, 1.0));
+                    let op = 0.20 + 0.80 * y;
+                    d.opacity(op)
+                },
+            )
+            .into_any_element();
+    }
+    el.into_any_element()
+}
 
 pub fn eased_fade<E: gpui::IntoElement + 'static>(
     key: u64,

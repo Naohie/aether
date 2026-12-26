@@ -302,6 +302,10 @@ fn summary<H: AppHost>(app: &H) -> AnyElement {
     let dot = || div().text_color(t(idx::BACKGROUND_MOD_SUBTLE)).child("•");
     let mut detail = div().flex().items_center().gap(z(8.)).text_size(z(12.)).line_height(z(16.)).font_weight(FontWeight::MEDIUM).text_color(t(idx::TEXT_MUTED));
     detail = detail.child(dot()).child(resolution_label(r)).child(dot()).child(format!("{f}fps"));
+    let custom_mbps = stream::custom_bitrate_mbps();
+    if custom_mbps > 0 {
+        detail = detail.child(dot()).child(format!("{custom_mbps}M"));
+    }
     if q.sound {
         detail = detail.child(dot()).child(phoenix_i18n::t!("golive.system_audio"));
     }
@@ -390,11 +394,9 @@ pub fn settings_items<H: GoLiveHost>(app: &H, entity: gpui::Entity<H>) -> Vec<Me
         items.push(radio(phoenix_i18n::t!("golive.docs"), Preset::Documents).with_subtext(preset_sub(Preset::Documents)));
     }
     items.push(radio(phoenix_i18n::t!("golive.custom"), Preset::Custom));
-    if q.preset == Preset::Custom {
-        items.push(MenuItem::Separator);
-        items.push(MenuItem::submenu(phoenix_i18n::t!("golive.resolution"), res_items));
-        items.push(MenuItem::submenu(phoenix_i18n::t!("golive.fps"), fps_items));
-    }
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::submenu(phoenix_i18n::t!("golive.resolution"), res_items));
+    items.push(MenuItem::submenu(phoenix_i18n::t!("golive.fps"), fps_items));
     items.push(MenuItem::Separator);
     items.push(MenuItem::check(phoenix_i18n::t!("golive.mute"), !q.sound, move |_, _, cx| set2(&e, cx, Quality { sound: !q.sound, ..q })));
     items.push(MenuItem::submenu(phoenix_i18n::t!("golive.advanced"), advanced));
@@ -405,6 +407,76 @@ pub const OPTION_RESOLUTIONS: [u32; 4] = [720, 1080, 1440, 0];
 
 pub fn fps_label(f: u32) -> SharedString {
     format!("{f}fps").into()
+}
+
+fn quality_bar<H: GoLiveHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
+    let q = crate::go_live::quality();
+    let (eff_r, eff_f) = stream::resolve(q, crate::go_live::perks(app));
+    let camera = crate::go_live::camera_source();
+    let cur_mbps = stream::custom_bitrate_mbps();
+    let pill = |id: SharedString, label: SharedString, active: bool| {
+        div()
+            .id(id)
+            .h(z(24.))
+            .px(z(8.))
+            .rounded(z(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(z(12.))
+            .line_height(z(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(active, |d| d.bg(t(idx::BRAND_500)).text_color(gpui::white()))
+            .when(!active, |d| {
+                d.bg(t(idx::BACKGROUND_BASE_LOWER))
+                    .text_color(t(idx::TEXT_MUTED))
+                    .hover(|s| s.bg(t(idx::INTERACTIVE_BACKGROUND_HOVER)).text_color(t(idx::TEXT_DEFAULT)))
+            })
+            .child(label)
+    };
+    let group_title = |text: &'static str| {
+        div()
+            .text_size(z(11.))
+            .line_height(z(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t(idx::TEXT_MUTED))
+            .child(text)
+    };
+    let res_pills = OPTION_RESOLUTIONS.into_iter().filter(|&r| !(camera && r == 0)).map(|r| {
+        pill(SharedString::from(format!("golive-qb-res-{r}")), resolution_label(r), eff_r == r).on_click(cx.listener(move |_, _, _, cx| {
+            let cur = crate::go_live::quality();
+            crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: r, fps: eff_f, ..cur });
+            cx.notify();
+        }))
+    });
+    let fps_pills = stream::FRAME_RATES.into_iter().map(|f| {
+        pill(SharedString::from(format!("golive-qb-fps-{f}")), SharedString::from(format!("{f}")), eff_f == f).on_click(cx.listener(move |_, _, _, cx| {
+            let cur = crate::go_live::quality();
+            crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: eff_r, fps: f, ..cur });
+            cx.notify();
+        }))
+    });
+    let bitrate_pills = [(0u32, "Auto"), (4, "4M"), (6, "6M"), (8, "8M"), (12, "12M")].into_iter().map(|(mbps, label)| {
+        pill(SharedString::from(format!("golive-qb-br-{mbps}")), SharedString::from(label), cur_mbps == mbps).on_click(cx.listener(move |_, _, _, cx| {
+            stream::set_custom_bitrate_mbps(mbps);
+            cx.notify();
+        }))
+    });
+    div()
+        .px(z(24.))
+        .pt(z(10.))
+        .pb(z(2.))
+        .border_t_1()
+        .border_color(t(idx::BORDER_SUBTLE))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(z(14.))
+        .child(div().flex().items_center().gap(z(4.)).child(group_title("RES")).children(res_pills))
+        .child(div().flex().items_center().gap(z(4.)).child(group_title("FPS")).children(fps_pills))
+        .child(div().flex().items_center().gap(z(4.)).child(group_title("BITRATE")).children(bitrate_pills))
+        .into_any_element()
 }
 
 pub fn render<H: GoLiveHost>(app: &H, s: &State, cx: &mut Context<H>) -> AnyElement {
@@ -494,13 +566,16 @@ pub fn render<H: GoLiveHost>(app: &H, s: &State, cx: &mut Context<H>) -> AnyElem
                 )
                 .child(div().flex_1().min_h_0().px(z(24.)).pt(z(8.)).child(body))
                 .child(
-                    div().bg(t(idx::BACKGROUND_SURFACE_HIGH)).child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap(z(32.))
-                            .pt(z(16.))
-                            .px(z(24.))
+                    div()
+                        .bg(t(idx::BACKGROUND_SURFACE_HIGH))
+                        .child(quality_bar(app, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .gap(z(32.))
+                                .pt(z(12.))
+                                .px(z(24.))
                             .child(summary(app))
                             .child(
                                 div()

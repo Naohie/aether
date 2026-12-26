@@ -866,13 +866,13 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
         .relative()
         .min_w(z(min_w(depth)))
         .max_w(z(MENU_MAX_W))
-        .rounded(z(8.))
+        .rounded(z(14.))
         .p(gpui::px(HAIRLINE.with(|h| h.get())))
         .bg(c(tok(idx::BACKGROUND_SURFACE_HIGHER)))
         .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 0., 0.24),
-            offset: gpui::point(z(0.), z(12.)),
-            blur_radius: z(24.),
+            color: gpui::hsla(0., 0., 0., 0.34),
+            offset: gpui::point(z(0.), z(14.)),
+            blur_radius: z(32.),
             spread_radius: z(0.),
             inset: false,
         }])
@@ -892,7 +892,7 @@ fn panel_at(id: &'static str, root_id: &'static str, depth: u8, items: Vec<MenuI
                 .children(crate::scrollbar::bar_for(id, crate::scrollbar::Bar::Thin)),
         )
         .child(measure(root_id, depth))
-        .child(div().absolute().top_0().left_0().size_full().rounded(z(8.)).border_1().border_color(c(tok(idx::BORDER_SUBTLE))))
+        .child(div().absolute().top_0().left_0().size_full().rounded(z(14.)).border_1().border_color(gpui::rgba(0xFFFFFF1C)))
         .children(sub_panel)
 }
 

@@ -56,6 +56,25 @@ impl Capture {
             .ok_or_else(|| Error::Encoder("capture source is no longer available".into()))
     }
 
+    pub fn monitor_output_index(monitor_id: u32) -> Option<u32> {
+        Self::list(false)
+            .ok()?
+            .into_iter()
+            .position(|(target, _, _)| target == Target::Monitor(monitor_id))
+            .map(|idx| idx as u32)
+    }
+
+    pub fn preview_frame(&self, max_w: u32, max_h: u32) -> Option<crate::media::VideoFrame> {
+        let frame = self.capture()?;
+        let img = letterbox(&frame, max_w, max_h, imageops::FilterType::Nearest);
+        Some(crate::media::VideoFrame {
+            width: img.width(),
+            height: img.height(),
+            pts_us: super::clock_us(),
+            data: std::sync::Arc::from(img.into_raw()),
+        })
+    }
+
     fn capture(&self) -> Option<RgbaImage> {
         match self {
             Self::Window(w) => w.capture_image().ok(),

@@ -119,11 +119,18 @@ fn build(config: Config) -> AudioProcessing {
 }
 
 fn front_apm(s: ChainSettings) -> AudioProcessing {
+    let ns = if s.noise_suppression {
+        Some(NoiseSuppression { level: NoiseSuppressionLevel::High, ..Default::default() })
+    } else if s.noise_cancellation {
+        Some(NoiseSuppression { level: NoiseSuppressionLevel::Moderate, ..Default::default() })
+    } else {
+        None
+    };
     build(Config {
         pipeline: pipeline(),
         high_pass_filter: Some(HighPassFilter::default()),
         echo_canceller: s.echo_cancellation.then(EchoCanceller::default),
-        noise_suppression: s.noise_suppression.then(|| NoiseSuppression { level: NoiseSuppressionLevel::High, ..Default::default() }),
+        noise_suppression: ns,
         ..Default::default()
     })
 }
@@ -140,6 +147,8 @@ pub struct InputChain {
     settings: ChainSettings,
     front: Option<AudioProcessing>,
     rnn: Option<Box<DenoiseState<'static>>>,
+    rnn_env: f32,
+    last_pre_agc_db: f32,
     agc: Option<AudioProcessing>,
     feed: Option<RenderFeed>,
     capture_delay_ms: u32,
@@ -155,6 +164,8 @@ impl InputChain {
             settings: ChainSettings::OFF,
             front: None,
             rnn: None,
+            rnn_env: 0.0,
+            last_pre_agc_db: -100.0,
             agc: None,
             feed,
             capture_delay_ms: 10,
@@ -165,6 +176,10 @@ impl InputChain {
         };
         c.configure(settings);
         c
+    }
+
+    pub fn last_pre_agc_db(&self) -> f32 {
+        self.last_pre_agc_db
     }
 
     pub fn settings(&self) -> ChainSettings {
@@ -196,12 +211,16 @@ impl InputChain {
         if s == old {
             return;
         }
-        let front_changed = s.front() != old.front() || s.echo_cancellation != old.echo_cancellation || s.noise_suppression != old.noise_suppression;
+        let front_changed = s.front() != old.front()
+            || s.echo_cancellation != old.echo_cancellation
+            || s.noise_suppression != old.noise_suppression
+            || s.noise_cancellation != old.noise_cancellation;
         if front_changed {
             self.front = s.front().then(|| front_apm(s));
         }
         if s.noise_cancellation != old.noise_cancellation {
             self.rnn = s.noise_cancellation.then(DenoiseState::new);
+            self.rnn_env = 0.0;
         }
         if s.agc != old.agc {
             self.agc = s.agc.then(agc_apm);
@@ -211,12 +230,25 @@ impl InputChain {
 
     pub fn process(&mut self, frame: &mut [f32]) -> Option<f32> {
         let start = Instant::now();
-        let mut vad: Option<f32> = None;
+        let mut vad_sum = 0.0f32;
+        let mut vad_blocks = 0u32;
+        let mut pre_agc_sq = 0.0f64;
+        let mut pre_agc_n = 0usize;
         for block in frame.as_chunks_mut::<BLOCK>().0 {
-            if let Some(p) = self.process_block(block) {
-                vad = Some(vad.map_or(p, |v| v.max(p)));
+            let (p, block_sq) = self.process_block(block);
+            pre_agc_sq += block_sq;
+            pre_agc_n += block.len();
+            if let Some(p) = p {
+                vad_sum += p;
+                vad_blocks += 1;
             }
         }
+        self.last_pre_agc_db = if pre_agc_n == 0 {
+            -100.0
+        } else {
+            let rms = (pre_agc_sq / pre_agc_n as f64).sqrt() as f32;
+            if rms <= 1e-5 { -100.0 } else { (20.0 * rms.log10()).max(-100.0) }
+        };
         let took = start.elapsed();
         let blocks = (frame.len() / BLOCK) as u64;
         self.stats.blocks += blocks;
@@ -224,7 +256,7 @@ impl InputChain {
         if blocks > 0 {
             self.stats.max_block = self.stats.max_block.max(took / blocks as u32);
         }
-        vad
+        (vad_blocks > 0).then(|| vad_sum / vad_blocks as f32)
     }
 
     fn pull_render(&mut self) {
@@ -253,7 +285,7 @@ impl InputChain {
         feed.pending.drain(..done);
     }
 
-    fn process_block(&mut self, x: &mut [f32]) -> Option<f32> {
+    fn process_block(&mut self, x: &mut [f32]) -> (Option<f32>, f64) {
         self.pull_render();
         if let Some(apm) = self.front.as_mut() {
             if self.feed.is_none() && self.settings.echo_cancellation {
@@ -267,16 +299,28 @@ impl InputChain {
             for (d, s) in self.scratch.iter_mut().zip(x.iter()) {
                 *d = s * PCM16;
             }
-            vad = Some(rnn.process_frame(&mut self.out, &self.scratch));
+            let p = rnn.process_frame(&mut self.out, &self.scratch);
+            vad = Some(p);
+            if p >= 0.60 {
+                self.rnn_env = self.rnn_env.max(p);
+            } else {
+                self.rnn_env *= 0.85;
+            }
+            let non_speech_scale = if p < 0.50 && self.rnn_env < 0.50 {
+                0.15 + 0.85 * (self.rnn_env / 0.50)
+            } else {
+                1.0
+            };
             for (d, s) in x.iter_mut().zip(&self.out) {
-                *d = (s / PCM16).clamp(-1.0, 1.0);
+                *d = (s / PCM16 * non_speech_scale).clamp(-1.0, 1.0);
             }
         }
+        let pre_agc_sq: f64 = x.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
         if let Some(apm) = self.agc.as_mut() {
             self.scratch.copy_from_slice(x);
             let _ = apm.process_capture_f32(&[&self.scratch[..]], &mut [&mut *x]);
         }
-        vad
+        (vad, pre_agc_sq)
     }
 }
 
@@ -753,5 +797,25 @@ mod tests {
         let mut f = vec![0.0; BLOCK * 2];
         assert!(c.process(&mut f).is_some());
         assert_eq!(c.stats().blocks, 2);
+    }
+
+    #[test]
+    fn rnnoise_with_agc_keeps_non_speech_quiet() {
+        let mut noise = SyntheticNoise::new(-48.0, 0x1234);
+        let mut buf = vec![0.0; RATE as usize * 2];
+        noise.fill(&mut buf);
+        let mut chain = InputChain::new(
+            ChainSettings {
+                echo_cancellation: false,
+                noise_suppression: false,
+                noise_cancellation: true,
+                agc: true,
+            },
+            None,
+        );
+        for frame in buf.as_chunks_mut::<{ BLOCK * 2 }>().0 {
+            chain.process(frame);
+        }
+        assert!(chain.last_pre_agc_db() < -55.0, "pre_agc_db={}", chain.last_pre_agc_db());
     }
 }

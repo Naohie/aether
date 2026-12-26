@@ -232,7 +232,11 @@ fn select_box<H: VoicePageHost>(id: &'static str, label: SharedString, entries: 
                 )
                 .child(icon(Icon::Chevron, 20., c(tok(idx::TEXT_STRONG))))
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    OPEN_SELECT.with(|o| o.set(if open { None } else { Some(id) }));
+                    let opening = !open;
+                    OPEN_SELECT.with(|o| o.set(opening.then_some(id)));
+                    if opening && (id == "input" || id == "output") {
+                        refresh_devices(cx);
+                    }
                     cx.notify();
                 })),
         )
@@ -316,6 +320,7 @@ fn ensure_ticker<H: VoicePageHost>(cx: &mut Context<H>, settings_open: bool) {
                 .unwrap_or_default();
             if settings_was_open && !settings_open {
                 OPEN_SELECT.with(|o| o.set(None));
+                DEVICES.with(|d| *d.borrow_mut() = None);
                 H::set_ptt_recording(false);
             }
             if !settings_open {
@@ -336,6 +341,13 @@ fn ensure_ticker<H: VoicePageHost>(cx: &mut Context<H>, settings_open: bool) {
 
 fn ensure_devices<H: VoicePageHost>(cx: &mut Context<H>) {
     if DEVICES.with(|d| d.borrow().is_some()) || LOADING.with(Cell::get) {
+        return;
+    }
+    refresh_devices(cx);
+}
+
+fn refresh_devices<H: VoicePageHost>(cx: &mut Context<H>) {
+    if LOADING.with(Cell::get) {
         return;
     }
     LOADING.with(|l| l.set(true));

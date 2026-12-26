@@ -147,6 +147,41 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
     });
     let label = p.a11y_label;
     let status_text = p.status_text;
+    let row_hover_key = hover::key(("chrow-hover", id.0));
+    let row_base = a11y::named(div().id(("chrow", id.0)), if is_voice { gpui::Role::Button } else { gpui::Role::Link }, || label)
+        .when(a11y::on(), |d| d.aria_selected(selected))
+        .group(group)
+        .relative()
+        .h(z(if is_dm { dm_row_h() } else if status_line { space::channels_name_lh() + 24. } else { space::channels_name_lh() + 8. }))
+        .pl(z(if is_dm { 10. } else { space::xs() }))
+        .pr(z(if is_dm { 0. } else { space::xs() }))
+        .rounded(z(10.))
+        .flex()
+        .items_center()
+        .gap(z(if is_dm { 12. } else { space::xs() }))
+        .cursor_pointer()
+        .text_size(z(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .tag(move || if is_dm { format!("private-channels___{}", id.0) } else { format!("channels___{}", id.0) });
+    let row_base = if selected {
+        hover::forget(row_hover_key);
+        row_base.bg(t(idx::INTERACTIVE_BACKGROUND_SELECTED))
+    } else {
+        row_base
+            .child(hover::hover_guard(row_hover_key))
+            .child(hover::fade_layer_pressed(
+                row_hover_key,
+                gpui::transparent_black(),
+                t(idx::INTERACTIVE_BACKGROUND_HOVER),
+                Some(("chrow-active", t(idx::INTERACTIVE_BACKGROUND_ACTIVE))),
+                220,
+                hover::IOS_EASE,
+                10.,
+            ))
+            .hover(|s| s.text_color(t(idx::INTERACTIVE_TEXT_HOVER)))
+            .active(|s| s.opacity(0.86))
+    };
     div()
         .id(("ch", id.0))
         .relative()
@@ -164,30 +199,14 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
                 .when(unread && !selected, |d| d.bg(t(idx::INTERACTIVE_TEXT_ACTIVE))),
         )
         .child(
-            a11y::named(div().id(("chrow", id.0)), if is_voice { gpui::Role::Button } else { gpui::Role::Link }, || label)
-                .when(a11y::on(), |d| d.aria_selected(selected))
-                .group(group)
-                .h(z(if is_dm { dm_row_h() } else if status_line { space::channels_name_lh() + 24. } else { space::channels_name_lh() + 8. }))
-                .pl(z(if is_dm { 10. } else { space::xs() }))
-                .pr(z(if is_dm { 0. } else { space::xs() }))
-                .rounded(z(ROW_RADIUS))
-                .flex()
-                .items_center()
-                .gap(z(if is_dm { 12. } else { space::xs() }))
-                .cursor_pointer()
-                .text_size(z(16.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .when(selected, |d| d.bg(t(idx::INTERACTIVE_BACKGROUND_SELECTED)))
-                .tag(move || if is_dm { format!("private-channels___{}", id.0) } else { format!("channels___{}", id.0) })
-                .when(!selected, |d| {
-                    d.hover(|s| s.bg(t(idx::INTERACTIVE_BACKGROUND_HOVER)).text_color(t(idx::INTERACTIVE_TEXT_HOVER)))
-                    .active(|s| s.bg(t(idx::INTERACTIVE_BACKGROUND_ACTIVE)))
-                })
+            row_base
                 .children(p.deco_guard)
                 .on_hover({
                     let e = e.clone();
                     move |hovered: &bool, window, cx| {
+                        if !selected {
+                            hover::notify_hover(row_hover_key, *hovered, window, cx);
+                        }
                         if is_dm && H::set_row_avatar_hover(id, *hovered, cx) {
                             e.update(cx, |_, cx| cx.notify());
                         }
@@ -231,78 +250,85 @@ pub fn channel_row<H: RailHost>(app: &H, entity: &Entity<H>, id: Id) -> AnyEleme
                     },
                 )
                 .child(
-                    div()
-                        .when(guild_dim, |d| d.opacity(0.5))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(z(16.))
-                                .line_height(z(if is_dm { 20. } else { space::channels_name_lh() }))
-                                .font_weight(FontWeight::MEDIUM)
-                                .when(is_dm, |d| d.node("text", move || format!("dm-row-name-{}", id.0)))
-                                .flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .child(p.name)
-                                        .children(p.system_tag)
-                                        .children(p.server_tag)
-                                        .children(p.width_probe),
-                                ),
-                        )
-                        .when(status_line, |d| {
-                            let status_entity = entity.clone();
-                            d.child(
+                    {
+                        let col = div()
+                            .when(guild_dim, |d| d.opacity(0.5))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
                                 div()
-                                    .id(("vc-status", id.0))
-                                    .group("vc-status")
+                                    .text_size(z(16.))
+                                    .line_height(z(if is_dm { 20. } else { space::channels_name_lh() }))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(is_dm, |d| d.node("text", move || format!("dm-row-name-{}", id.0)))
                                     .flex()
                                     .items_center()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_size(z(12.))
-                                    .line_height(z(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t(idx::CHANNELS_DEFAULT))
-                                    .when(can_set_status, |d| {
-                                        d.hover(|s| s.text_color(t(idx::INTERACTIVE_TEXT_HOVER))).on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            status_entity.update(cx, |a, cx| a.open_voice_status(id, cx));
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .child(p.name)
+                                            .children(p.system_tag)
+                                            .children(p.server_tag)
+                                            .children(p.width_probe),
+                                    ),
+                            )
+                            .when(status_line, |d| {
+                                let status_entity = entity.clone();
+                                d.child(
+                                    div()
+                                        .id(("vc-status", id.0))
+                                        .group("vc-status")
+                                        .flex()
+                                        .items_center()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_size(z(12.))
+                                        .line_height(z(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t(idx::CHANNELS_DEFAULT))
+                                        .when(can_set_status, |d| {
+                                            d.hover(|s| s.text_color(t(idx::INTERACTIVE_TEXT_HOVER))).on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                status_entity.update(cx, |a, cx| a.open_voice_status(id, cx));
+                                            })
                                         })
-                                    })
-                                    .map(|d| match status_text {
-                                        Some(st) => d.child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(st)),
-                                        None => d
-                                            .child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(phoenix_i18n::t!("voice.set_status")))
-                                            .child(
-                                                gpui::svg()
-                                                    .path(phoenix_theme::icons::path("pen"))
-                                                    .ml(z(4.))
-                                                    .size(z(12.))
-                                                    .flex_none()
-                                                    .text_color(t(idx::CHANNELS_DEFAULT))
-                                                    .group_hover("vc-status", |s| s.text_color(t(idx::INTERACTIVE_TEXT_HOVER))),
-                                            ),
-                                    }),
-                            )
-                        })
-                        .children(p.dm_sub)
-                        .when_some(p.members, |d, m| {
-                            d.child(
-                                div()
-                                    .text_size(z(12.))
-                                    .line_height(z(14.))
-                                    .text_color(c(Palette::TEXT_MUTED))
-                                    .child(m),
-                            )
-                        }),
+                                        .map(|d| match status_text {
+                                            Some(st) => d.child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(st)),
+                                            None => d
+                                                .child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(phoenix_i18n::t!("voice.set_status")))
+                                                .child(
+                                                    gpui::svg()
+                                                        .path(phoenix_theme::icons::path("pen"))
+                                                        .ml(z(4.))
+                                                        .size(z(12.))
+                                                        .flex_none()
+                                                        .text_color(t(idx::CHANNELS_DEFAULT))
+                                                        .group_hover("vc-status", |s| s.text_color(t(idx::INTERACTIVE_TEXT_HOVER))),
+                                                ),
+                                        }),
+                                )
+                            })
+                            .children(p.dm_sub)
+                            .when_some(p.members, |d, m| {
+                                d.child(
+                                    div()
+                                        .text_size(z(12.))
+                                        .line_height(z(14.))
+                                        .text_color(c(Palette::TEXT_MUTED))
+                                        .child(m),
+                                )
+                            });
+                        if selected || phoenix_base::prefs::reduced_motion() {
+                            col.into_any_element()
+                        } else {
+                            hover::eased_fade(row_hover_key, 220, hover::IOS_EASE, col, |d, y| d.pl(z(4.0 * y)))
+                        }
+                    },
                 )
                 .when(mentions > 0, |d| d.child(badge(mentions).bg(c(Palette::NOTIFICATION))))
                 .when(mentions == 0, |d| d.children(invite_hover.map(|h| top_line(h, status_line))))

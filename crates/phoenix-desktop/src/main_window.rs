@@ -29,7 +29,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
         window_bounds: Some(crate::local_update::restored_bounds().unwrap_or_else(|| main_window_bounds(display.as_ref().map(|d| d.visible_bounds())))),
         display_id: display.map(|d| d.id()),
         titlebar: Some(TitlebarOptions {
-            title: Some("Discord Phoenix".into()),
+            title: Some("Aether".into()),
             appears_transparent: true,
             ..Default::default()
         }),
@@ -37,7 +37,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
         app_id: Some(phoenix_base::APP_ID.into()),
         icon: window_icon(),
         window_min_size: Some(MIN_SIZE),
-        inactive_frame_interval: None,
+        inactive_frame_interval: Some(std::time::Duration::from_millis(250)),
         ..Default::default()
     }
 }

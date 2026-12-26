@@ -343,9 +343,9 @@ mod tests {
         assert!((stream / stream_full - 0.25).abs() < 0.03, "{stream} vs {stream_full}");
 
         c.set_stream_volume(42, 9.0);
-        assert_eq!(c.stream_volume(42), 2.0);
+        assert_eq!(c.stream_volume(42), 4.0);
         c.set_priority_speaker(7, true);
-        assert_eq!(c.track_gain(42 | crate::audio::STREAM_USER_BIT), 2.0);
+        assert_eq!(c.track_gain(42 | crate::audio::STREAM_USER_BIT), 4.0);
         assert_eq!(c.track_gain(43), crate::audio::PRIORITY_SPEAKER_DUCKING);
         c.set_deafened(true);
         assert_eq!(voice_and_stream(&c), (0.0, 0.0));

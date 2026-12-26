@@ -324,6 +324,11 @@ impl PhoenixApp {
     pub fn select_channel(&mut self, id: Id, cx: &mut Context<Self>) {
         self.refuse_trap_in_agent_session(id);
         crate::memory::release_soon();
+        if !self.channels.contains_key(&id)
+            && let Some(t) = self.nav.find_thread(id).cloned()
+        {
+            self.channels.insert(id, t);
+        }
         let Some(ch) = self.channels.get(&id) else { return };
         if matches!(ch.kind, ChannelKind::Voice | ChannelKind::Stage) {
             if ch.guild.is_some_and(ui::join_flow::is_lurking) {
@@ -379,6 +384,11 @@ impl PhoenixApp {
         crate::ui::discovery::close();
         crate::ui::favorites::on_channel_opened(self, id);
         crate::commands::state::remember_read_mark(self, id);
+        if !self.channels.contains_key(&id)
+            && let Some(t) = self.nav.find_thread(id).cloned()
+        {
+            self.channels.insert(id, t);
+        }
         let Some(ch) = self.channels.get_mut(&id) else { return };
         if self.window_focused {
             ch.unread = false;
@@ -438,7 +448,9 @@ impl PhoenixApp {
         }
         if cached {
             crate::commands::state::apply_read_mark(self, id);
-            self.restore_chat_position(id, cx);
+            if !self.chat.pending_jump.is_some_and(|(c, _)| c == id) {
+                self.restore_chat_position(id, cx);
+            }
             if stale {
                 self.backend.prefetch_messages(id);
             }
@@ -469,7 +481,8 @@ impl PhoenixApp {
             let dm = channel.filter(|c| self.channels.get(c).is_some_and(|x| x.guild.is_none()));
             crate::commands::state::call_voice_state(&mut self.parity.call_users, dm, user);
         }
-        if guild.is_some() && call_guild == Some(guild) {
+        let is_dm_or_leave = channel.is_none_or(|c| self.channels.get(&c).is_some_and(|x| x.guild.is_none()));
+        if call_guild == Some(guild) && (guild.is_some() || is_dm_or_leave) {
             crate::voice::roster::forget(user);
         }
         match (guild, channel) {

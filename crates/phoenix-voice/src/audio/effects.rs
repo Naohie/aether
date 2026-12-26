@@ -252,6 +252,7 @@ fn open() -> Option<Stream> {
 }
 
 fn run(rx: mpsc::Receiver<Cmd>) {
+    super::device::ensure_com_mta();
     let mut stream: Option<Stream> = None;
     loop {
         if attached() {

@@ -210,6 +210,7 @@ impl Recorder {
                 let io = std::thread::Builder::new()
                     .name("phoenix-voicemsg-mic".into())
                     .spawn(move || {
+                        super::device::ensure_com_mta();
                         let opened = open_input(name.as_deref(), tx);
                         let _ = ready_tx.send(opened.as_ref().map(|(_, (r, _))| *r));
                         let _keep = opened;

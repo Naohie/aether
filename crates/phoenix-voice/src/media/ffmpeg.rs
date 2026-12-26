@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
 use super::{EncodedVideo, VideoEncoder, VideoFrame};
 use crate::codec::{Codec, H264Profile, VideoEncoderConfig};
@@ -9,8 +9,17 @@ use crate::rtp::h264;
 use crate::{Error, Result};
 
 pub fn ffmpeg_command() -> Command {
+    #[cfg(windows)]
+    let bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("ffmpeg.exe")))
+        .filter(|p| p.is_file())
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::ffi::OsString::from("ffmpeg"));
+    #[cfg(not(windows))]
+    let bin = std::ffi::OsString::from("ffmpeg");
     #[allow(unused_mut)]
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(bin);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -20,17 +29,61 @@ pub fn ffmpeg_command() -> Command {
 }
 
 pub fn available() -> bool {
-    ffmpeg_command().arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        ffmpeg_command().arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
+}
+
+fn spawn_stderr_drain(stderr: Option<std::process::ChildStderr>, label: &'static str) {
+    let Some(stderr) = stderr else { return };
+    let _ = std::thread::Builder::new().name("phoenix-ffmpeg-err".into()).spawn(move || {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stderr);
+        for (i, line) in reader.lines().enumerate() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if i < 20 {
+                tracing::warn!("{label}: {trimmed}");
+            }
+        }
+    });
+}
+
+pub fn parse_nvenc_available(out: &str) -> bool {
+    out.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        let (Some(flags), Some(name)) = (parts.next(), parts.next()) else { return false };
+        flags.starts_with('V') && name == "h264_nvenc"
+    })
+}
+
+pub fn nvenc_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        ffmpeg_command()
+            .args(["-hide_banner", "-encoders"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| parse_nvenc_available(&String::from_utf8_lossy(&o.stdout)))
+    })
 }
 
 pub fn split_access_units(buf: &mut Vec<u8>, out: &mut Vec<Vec<u8>>) {
-    let aud = [0u8, 0, 0, 1, 9];
     let mut starts = Vec::new();
     let mut i = 0;
-    while i + aud.len() <= buf.len() {
-        if buf[i..i + aud.len()] == aud {
+    while i + 4 <= buf.len() {
+        if i + 5 <= buf.len() && buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 0 && buf[i + 3] == 1 && (buf[i + 4] & 0x1f) == 9 {
             starts.push(i);
-            i += aud.len();
+            i += 5;
+        } else if buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 && (buf[i + 3] & 0x1f) == 9 {
+            starts.push(i);
+            i += 4;
         } else {
             i += 1;
         }
@@ -52,6 +105,62 @@ pub struct FfmpegH264 {
     config: VideoEncoderConfig,
     frames: u64,
     pending: AccessUnitQueue,
+    using_nvenc: bool,
+}
+
+static NVENC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn mark_nvenc_failed() {
+    NVENC_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn nvenc_failed() -> bool {
+    NVENC_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn parse_ddagrab_available(out: &str) -> bool {
+    out.lines().any(|line| line.split_whitespace().nth(1) == Some("ddagrab"))
+}
+
+pub fn ddagrab_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        ffmpeg_command()
+            .args(["-hide_banner", "-filters"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| parse_ddagrab_available(&String::from_utf8_lossy(&o.stdout)))
+    })
+}
+
+fn spawn_au_reader(mut stdout: std::process::ChildStdout, name: &'static str) -> Result<mpsc::Receiver<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = vec![0u8; 64 * 1024];
+            let mut aus = Vec::new();
+            while let Ok(n) = stdout.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                split_access_units(&mut buf, &mut aus);
+                for au in aus.drain(..) {
+                    if tx.send(au).is_err() {
+                        return;
+                    }
+                }
+            }
+            if !buf.is_empty() {
+                let _ = tx.send(buf);
+            }
+        })
+        .map_err(Error::Io)?;
+    Ok(rx)
 }
 
 #[derive(Default)]
@@ -94,52 +203,294 @@ pub fn x264_rate_args(config: &VideoEncoderConfig) -> Vec<String> {
     vec!["-b:v".into(), format!("{max}k"), "-minrate".into(), format!("{min}k"), "-maxrate".into(), format!("{max}k"), "-bufsize".into(), format!("{}k", max * 2)]
 }
 
-impl FfmpegH264 {
-    pub fn spawn(config: &VideoEncoderConfig) -> Result<Self> {
-        let profile = match config.h264_profile.unwrap_or(H264Profile::ConstrainedBaseline) {
-            H264Profile::ConstrainedBaseline => "baseline",
-            H264Profile::Main => "main",
+fn h264_profile_name(config: &VideoEncoderConfig) -> &'static str {
+    match config.h264_profile.unwrap_or(H264Profile::ConstrainedBaseline) {
+        H264Profile::ConstrainedBaseline => "baseline",
+        H264Profile::Main => "main",
+    }
+}
+
+pub fn nvenc_args(config: &VideoEncoderConfig) -> Vec<String> {
+    let max = (config.bitrate_bps / 1000).max(100);
+    let buf = (max / 5).max(400);
+    let profile = h264_profile_name(config);
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "-s".into(),
+        format!("{}x{}", config.width, config.height),
+        "-r".into(),
+        config.fps.to_string(),
+        "-i".into(),
+        "-".into(),
+        "-c:v".into(),
+        "h264_nvenc".into(),
+        "-preset".into(),
+        "p3".into(),
+        "-tune".into(),
+        "ull".into(),
+        "-rc".into(),
+        "cbr".into(),
+        "-zerolatency".into(),
+        "1".into(),
+        "-profile:v".into(),
+        profile.into(),
+        "-bf".into(),
+        "0".into(),
+        "-g".into(),
+        config.keyframe_interval.max(1).to_string(),
+        "-forced-idr".into(),
+        "1".into(),
+        "-aud".into(),
+        "1".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-b:v".into(),
+        format!("{max}k"),
+        "-maxrate".into(),
+        format!("{max}k"),
+        "-bufsize".into(),
+        format!("{buf}k"),
+        "-bsf:v".into(),
+        "dump_extra".into(),
+        "-f".into(),
+        "h264".into(),
+        "-".into(),
+    ]
+}
+
+pub fn ddagrab_args(output_idx: u32, config: &VideoEncoderConfig, native_size: Option<(u32, u32)>, use_nvenc: bool) -> Vec<String> {
+    let max = (config.bitrate_bps / 1000).max(100);
+    let buf = (max / 5).max(400);
+    let profile = h264_profile_name(config);
+    let gop = config.keyframe_interval.max(1).to_string();
+    let is_native = native_size == Some((config.width, config.height));
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("ddagrab=output_idx={output_idx}:framerate={}:draw_mouse=1", config.fps.max(1)),
+    ];
+    if use_nvenc {
+        let vf = if is_native {
+            "hwdownload,format=bgra,format=nv12".to_string()
+        } else {
+            format!(
+                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=nv12",
+                w = config.width,
+                h = config.height,
+            )
         };
+        args.extend(["-vf".into(), vf]);
+        args.extend([
+            "-c:v".into(),
+            "h264_nvenc".into(),
+            "-preset".into(),
+            "p3".into(),
+            "-tune".into(),
+            "ull".into(),
+            "-rc".into(),
+            "cbr".into(),
+            "-zerolatency".into(),
+            "1".into(),
+            "-profile:v".into(),
+            profile.into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            gop,
+            "-forced-idr".into(),
+            "1".into(),
+            "-aud".into(),
+            "1".into(),
+            "-b:v".into(),
+            format!("{max}k"),
+            "-maxrate".into(),
+            format!("{max}k"),
+            "-bufsize".into(),
+            format!("{buf}k"),
+            "-bsf:v".into(),
+            "dump_extra".into(),
+            "-f".into(),
+            "h264".into(),
+            "-".into(),
+        ]);
+    } else {
+        let vf = if is_native {
+            "hwdownload,format=bgra,format=yuv420p".to_string()
+        } else {
+            format!(
+                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                w = config.width,
+                h = config.height,
+            )
+        };
+        args.extend([
+            "-vf".into(),
+            vf,
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "ultrafast".into(),
+            "-tune".into(),
+            "zerolatency".into(),
+            "-profile:v".into(),
+            profile.into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-bf".into(),
+            "0".into(),
+            "-g".into(),
+            gop,
+        ]);
+        args.extend(x264_rate_args(config));
+        args.extend([
+            "-x264-params".into(),
+            format!("aud=1:repeat-headers=1:sliced-threads=0:threads={}", x264_threads(config.width, config.height, config.fps)),
+            "-f".into(),
+            "h264".into(),
+            "-".into(),
+        ]);
+    }
+    args
+}
+
+#[cfg(windows)]
+pub struct FfmpegDirectH264 {
+    child: Child,
+    rx: mpsc::Receiver<Vec<u8>>,
+    using_nvenc: bool,
+}
+
+#[cfg(windows)]
+impl FfmpegDirectH264 {
+    pub fn spawn(output_idx: u32, config: &VideoEncoderConfig, native_size: Option<(u32, u32)>) -> Result<Self> {
+        let use_nvenc = nvenc_available() && !nvenc_failed();
+        if use_nvenc
+            && let Ok(direct) = Self::spawn_with_encoder(output_idx, config, native_size, true)
+        {
+            return Ok(direct);
+        }
+        Self::spawn_with_encoder(output_idx, config, native_size, false)
+    }
+
+    pub fn spawn_with_encoder(output_idx: u32, config: &VideoEncoderConfig, native_size: Option<(u32, u32)>, use_nvenc: bool) -> Result<Self> {
         let mut child = ffmpeg_command()
-            .args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
-            .arg(format!("{}x{}", config.width, config.height))
-            .args(["-r", &config.fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", profile])
-            .args(["-pix_fmt", "yuv420p", "-bf", "0", "-g", &config.keyframe_interval.max(1).to_string()])
-            .args(x264_rate_args(config))
-            .args(["-x264-params", &format!("aud=1:repeat-headers=1:sliced-threads=0:threads={}", x264_threads(config.width, config.height, config.fps))])
-            .args(["-f", "h264", "-"])
-            .stdin(Stdio::piped())
+            .args(ddagrab_args(output_idx, config, native_size, use_nvenc))
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Error::Encoder(format!("ffmpeg: {e}")))?;
+            .map_err(|e| Error::Encoder(format!("ffmpeg ddagrab: {e}")))?;
+        spawn_stderr_drain(child.stderr.take(), "ffmpeg ddagrab");
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Encoder("ffmpeg ddagrab exited immediately".into()));
+        }
+        let stdout = child.stdout.take().ok_or(Error::Encoder("ffmpeg ddagrab stdout".into()))?;
+        let rx = match spawn_au_reader(stdout, "phoenix-ddagrab-out") {
+            Ok(rx) => rx,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        Ok(Self { child, rx, using_nvenc: use_nvenc })
+    }
+
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> std::result::Result<Vec<u8>, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    pub fn using_nvenc(&self) -> bool {
+        self.using_nvenc
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FfmpegDirectH264 {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(windows)]
+fn try_spawn_nvenc(config: &VideoEncoderConfig) -> Option<Child> {
+    if !nvenc_available() || nvenc_failed() {
+        return None;
+    }
+    let mut child = ffmpeg_command()
+        .args(nvenc_args(config))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    spawn_stderr_drain(child.stderr.take(), "ffmpeg h264_nvenc");
+    if matches!(child.try_wait(), Ok(None)) {
+        Some(child)
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+}
+
+fn spawn_x264(config: &VideoEncoderConfig) -> Result<Child> {
+    let profile = h264_profile_name(config);
+    let high_res_fps = u64::from(config.width) * u64::from(config.height) * u64::from(config.fps) > 1920 * 1080 * 30;
+    let preset = if !high_res_fps && config.h264_profile == Some(H264Profile::Main) { "veryfast" } else { "ultrafast" };
+    let mut child = ffmpeg_command()
+        .args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+        .arg(format!("{}x{}", config.width, config.height))
+        .args(["-r", &config.fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency", "-profile:v", profile])
+        .args(["-pix_fmt", "yuv420p", "-bf", "0", "-g", &config.keyframe_interval.max(1).to_string()])
+        .args(x264_rate_args(config))
+        .args(["-x264-params", &format!("aud=1:repeat-headers=1:sliced-threads=0:threads={}", x264_threads(config.width, config.height, config.fps))])
+        .args(["-f", "h264", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Encoder(format!("ffmpeg: {e}")));
+    if let Ok(c) = &mut child {
+        spawn_stderr_drain(c.stderr.take(), "ffmpeg libx264");
+    }
+    child
+}
+
+impl FfmpegH264 {
+    fn from_child(mut child: Child, config: &VideoEncoderConfig, using_nvenc: bool) -> Result<Self> {
         let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().ok_or(Error::Encoder("ffmpeg stdout".into()))?;
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("phoenix-h264-out".into())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let mut chunk = vec![0u8; 64 * 1024];
-                let mut aus = Vec::new();
-                while let Ok(n) = stdout.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    split_access_units(&mut buf, &mut aus);
-                    for au in aus.drain(..) {
-                        if tx.send(au).is_err() {
-                            return;
-                        }
-                    }
-                }
-                if !buf.is_empty() {
-                    let _ = tx.send(buf);
-                }
-            })
-            .map_err(Error::Io)?;
-        Ok(Self { child, stdin, rx, config: config.clone(), frames: 0, pending: AccessUnitQueue::default() })
+        let stdout = child.stdout.take().ok_or(Error::Encoder("ffmpeg stdout".into()))?;
+        let rx = spawn_au_reader(stdout, "phoenix-h264-out")?;
+        Ok(Self { child, stdin, rx, config: config.clone(), frames: 0, pending: AccessUnitQueue::default(), using_nvenc })
+    }
+
+    pub fn spawn(config: &VideoEncoderConfig) -> Result<Self> {
+        #[cfg(windows)]
+        let (child, using_nvenc) = match try_spawn_nvenc(config) {
+            Some(c) => (c, true),
+            None => (spawn_x264(config)?, false),
+        };
+        #[cfg(not(windows))]
+        let (child, using_nvenc) = (spawn_x264(config)?, false);
+        Self::from_child(child, config, using_nvenc)
+    }
+
+    fn spawn_x264_only(config: &VideoEncoderConfig) -> Result<Self> {
+        Self::from_child(spawn_x264(config)?, config, false)
     }
 }
 
@@ -156,15 +507,26 @@ impl VideoEncoder for FfmpegH264 {
         Codec::H264
     }
 
-    fn encode(&mut self, frame: &VideoFrame, force_keyframe: bool) -> Result<Option<EncodedVideo>> {
+    fn encode(&mut self, frame: &VideoFrame, _force_keyframe: bool) -> Result<Option<EncodedVideo>> {
         if frame.width != self.config.width || frame.height != self.config.height {
             return Err(Error::Encoder("frame size changed".into()));
         }
-        if force_keyframe && self.frames > 0 {
-            *self = Self::spawn(&self.config)?;
+        let write_result = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| Error::Encoder("ffmpeg closed".into()))
+            .and_then(|stdin| stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}"))));
+        if let Err(err) = write_result {
+            if self.using_nvenc && self.frames <= 5 {
+                mark_nvenc_failed();
+                tracing::warn!(error = %err, "h264_nvenc failed, falling back to libx264");
+                *self = Self::spawn_x264_only(&self.config)?;
+                let stdin = self.stdin.as_mut().ok_or_else(|| Error::Encoder("ffmpeg closed".into()))?;
+                stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}")))?;
+            } else {
+                return Err(err);
+            }
         }
-        let stdin = self.stdin.as_mut().ok_or(Error::Encoder("ffmpeg closed".into()))?;
-        stdin.write_all(&frame.data).map_err(|e| Error::Encoder(format!("ffmpeg write: {e}")))?;
         self.frames += 1;
         self.pending.submitted(frame.pts_us);
         while let Ok(au) = self.rx.try_recv() {
@@ -187,7 +549,7 @@ impl VideoEncoder for FfmpegH264 {
 }
 
 pub const CAMERA_MAX: (u32, u32) = (1280, 720);
-pub const STREAM_MAX: (u32, u32) = (1920, 1080);
+pub const STREAM_MAX: (u32, u32) = (2560, 1440);
 
 #[cfg(target_os = "macos")]
 const PLATFORM_HWACCEL: Option<&str> = Some("videotoolbox");
@@ -207,7 +569,7 @@ pub fn hwaccel() -> Option<String> {
 }
 
 pub fn decoder_hwaccel(codec: Codec) -> Option<String> {
-    if codec == Codec::Av1 && std::env::var_os("PHOENIX_VIDEO_HWACCEL").is_none() {
+    if matches!(codec, Codec::Av1 | Codec::Vp8) && std::env::var_os("PHOENIX_VIDEO_HWACCEL").is_none() {
         return None;
     }
     hwaccel()
@@ -421,6 +783,88 @@ pub type FrameSink = std::sync::Arc<dyn Fn(&VideoFrame, Vec<u8>) + Send + Sync>;
 
 static FRAME_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushStatus {
+    Pushed,
+    Full,
+}
+
+const DECODER_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+const DECODER_PLI_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[derive(Default)]
+struct DecoderBackpressure {
+    stalled_since: Option<(std::time::Instant, u64)>,
+    awaiting_keyframe: bool,
+    last_pli: Option<std::time::Instant>,
+}
+
+impl DecoderBackpressure {
+    fn try_push<F>(
+        &mut self,
+        input: &mpsc::SyncSender<Vec<u8>>,
+        codec: Codec,
+        pts: &mut u64,
+        frame: &[u8],
+        keyframe: bool,
+        decoded: u64,
+        now: std::time::Instant,
+        alive: F,
+    ) -> Result<PushStatus>
+    where
+        F: FnOnce() -> bool,
+    {
+        if self.awaiting_keyframe && !keyframe {
+            if !alive() {
+                return Err(Error::Encoder("ffmpeg decoder exited".into()));
+            }
+            if let Some((since, prev)) = self.stalled_since {
+                if prev == decoded && now.saturating_duration_since(since) >= DECODER_STALL_TIMEOUT {
+                    return Err(Error::Encoder("ffmpeg decoder stalled while awaiting keyframe for 4s".into()));
+                }
+            } else {
+                self.stalled_since = Some((now, decoded));
+            }
+            return Ok(PushStatus::Full);
+        }
+        let packet = ivf_frame(codec, frame, *pts)?;
+        match input.try_send(packet) {
+            Ok(()) => {
+                *pts += 1;
+                self.stalled_since = None;
+                self.awaiting_keyframe = false;
+                Ok(PushStatus::Pushed)
+            }
+            Err(mpsc::TrySendError::Full(_)) => {
+                if !alive() {
+                    return Err(Error::Encoder("ffmpeg decoder exited".into()));
+                }
+                let since = match self.stalled_since {
+                    Some((t, prev)) if prev == decoded => t,
+                    _ => {
+                        self.stalled_since = Some((now, decoded));
+                        now
+                    }
+                };
+                self.awaiting_keyframe = true;
+                if now.saturating_duration_since(since) >= DECODER_STALL_TIMEOUT {
+                    return Err(Error::Encoder("ffmpeg decoder stalled: input queue full for 4s".into()));
+                }
+                Ok(PushStatus::Full)
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(Error::Encoder("ffmpeg decoder closed".into())),
+        }
+    }
+
+    fn take_pli_request(&mut self, now: std::time::Instant) -> bool {
+        if self.last_pli.is_some_and(|t| now.saturating_duration_since(t) < DECODER_PLI_INTERVAL) {
+            return false;
+        }
+        self.last_pli = Some(now);
+        true
+    }
+}
+
 pub struct FfmpegDecoder {
     child: Child,
     input: mpsc::SyncSender<Vec<u8>>,
@@ -430,6 +874,7 @@ pub struct FfmpegDecoder {
     pub latest: std::sync::Arc<std::sync::Mutex<Option<VideoFrame>>>,
     decoded: std::sync::Arc<std::sync::atomic::AtomicU64>,
     sink: std::sync::Arc<std::sync::Mutex<Option<FrameSink>>>,
+    backpressure: DecoderBackpressure,
 }
 
 impl FfmpegDecoder {
@@ -443,13 +888,13 @@ impl FfmpegDecoder {
             .args(decode_args(codec, max, hwaccel, decoder_support().dav1d))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::Encoder(format!("ffmpeg decoder: {e}")))?;
+        spawn_stderr_drain(child.stderr.take(), "ffmpeg decoder");
         let mut stdin = child.stdin.take().ok_or(Error::Encoder("ffmpeg decoder stdin".into()))?;
         let stdout = child.stdout.take().ok_or(Error::Encoder("ffmpeg decoder stdout".into()))?;
-        let capacity = if codec == Codec::Av1 { 24 } else { 12 };
-        let (input, pending) = mpsc::sync_channel::<Vec<u8>>(capacity);
+        let (input, pending) = mpsc::sync_channel::<Vec<u8>>(64);
         let writer = std::thread::Builder::new().name("phoenix-video-out".into()).spawn(move || {
             if stdin.write_all(&header).is_ok() {
                 for packet in pending {
@@ -496,7 +941,17 @@ impl FfmpegDecoder {
             let _ = child.wait();
             return Err(Error::Io(e));
         }
-        Ok(Self { child, input, codec, pts: 0, hwaccel: hwaccel.is_some(), latest, decoded, sink })
+        Ok(Self {
+            child,
+            input,
+            codec,
+            pts: 0,
+            hwaccel: hwaccel.is_some(),
+            latest,
+            decoded,
+            sink,
+            backpressure: DecoderBackpressure::default(),
+        })
     }
 
     pub fn codec(&self) -> Codec {
@@ -538,6 +993,17 @@ impl FfmpegDecoder {
         self.pts += 1;
         Ok(())
     }
+
+    pub fn try_push_frame(&mut self, frame: &[u8], keyframe: bool) -> Result<PushStatus> {
+        let decoded = self.decoded();
+        let now = std::time::Instant::now();
+        let child = &mut self.child;
+        self.backpressure.try_push(&self.input, self.codec, &mut self.pts, frame, keyframe, decoded, now, || matches!(child.try_wait(), Ok(None)))
+    }
+
+    pub fn take_pli_request(&mut self) -> bool {
+        self.backpressure.take_pli_request(std::time::Instant::now())
+    }
 }
 
 impl Drop for FfmpegDecoder {
@@ -554,11 +1020,65 @@ mod tests {
     #[test]
     fn x264_gets_the_client_min_and_max_bitrates() {
         let screen = VideoEncoderConfig::new(crate::codec::Codec::H264, 1920, 1080, 30, 9_000_000, true);
-        assert_eq!((screen.min_bitrate_bps, screen.target_bitrate_bps), (500_000, 600_000));
-        assert_eq!(x264_rate_args(&screen), ["-b:v", "9000k", "-minrate", "500k", "-maxrate", "9000k", "-bufsize", "18000k"]);
+        assert_eq!((screen.min_bitrate_bps, screen.target_bitrate_bps), (2_500_000, 8_000_000));
+        assert_eq!(x264_rate_args(&screen), ["-b:v", "9000k", "-minrate", "2500k", "-maxrate", "9000k", "-bufsize", "18000k"]);
         let cam = VideoEncoderConfig::new(crate::codec::Codec::H264, 1280, 720, 30, 2_500_000, false);
         assert_eq!(cam.min_bitrate_bps, 150_000);
         assert_eq!(x264_rate_args(&cam)[3], "150k");
+    }
+
+    #[test]
+    fn nvenc_encoder_detection_and_args() {
+        let encoders = " V..... libx264              libx264 H.264\n V....D h264_nvenc           NVIDIA NVENC H.264 encoder\n A..... libopus              libopus Opus\n";
+        assert!(parse_nvenc_available(encoders));
+        assert!(!parse_nvenc_available(" V..... libx264  libx264\n A..... h264_nvenc fake_audio\n"));
+        let cfg = VideoEncoderConfig::new(Codec::H264, 1920, 1080, 60, 15_000_000, true);
+        let args = nvenc_args(&cfg);
+        assert!(args.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(args.windows(2).any(|w| w == ["-preset", "p3"]));
+        assert!(args.windows(2).any(|w| w == ["-tune", "ull"]));
+        assert!(args.windows(2).any(|w| w == ["-rc", "cbr"]));
+        assert!(!args.iter().any(|a| a == "-ldkfs"));
+        assert!(args.windows(2).any(|w| w == ["-b:v", "15000k"]));
+        assert!(args.windows(2).any(|w| w == ["-maxrate", "15000k"]));
+        assert!(args.windows(2).any(|w| w == ["-bufsize", "3000k"]));
+        assert!(args.windows(2).any(|w| w == ["-bsf:v", "dump_extra"]));
+        assert!(args.windows(2).any(|w| w == ["-aud", "1"]));
+        assert!(args.windows(2).any(|w| w == ["-profile:v", "main"]));
+    }
+
+    #[test]
+    fn ddagrab_detection_and_args() {
+        let filters = " .. hwupload          V->V       Upload\n .. ddagrab           |->V       Grab Windows Desktop images\n";
+        assert!(parse_ddagrab_available(filters));
+        assert!(!parse_ddagrab_available(" .. scale             V->V       Scale\n"));
+
+        let cfg = VideoEncoderConfig::new(Codec::H264, 2560, 1440, 60, 15_000_000, true);
+        let native_nvenc = ddagrab_args(0, &cfg, Some((2560, 1440)), true);
+        assert!(native_nvenc.iter().any(|a| a == "ddagrab=output_idx=0:framerate=60:draw_mouse=1"));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-vf", "hwdownload,format=bgra,format=nv12"]));
+        assert!(!native_nvenc.iter().any(|a| a == "-pix_fmt"));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-preset", "p3"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-rc", "cbr"]));
+        assert!(!native_nvenc.iter().any(|a| a == "-ldkfs"));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-bufsize", "3000k"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-bsf:v", "dump_extra"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-profile:v", "main"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-aud", "1"]));
+
+        let native_x264 = ddagrab_args(1, &cfg, Some((2560, 1440)), false);
+        assert!(native_x264.windows(2).any(|w| w == ["-vf", "hwdownload,format=bgra,format=yuv420p"]));
+        assert!(native_x264.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(native_x264.windows(2).any(|w| w == ["-preset", "ultrafast"]));
+        assert!(native_x264.windows(2).any(|w| w == ["-profile:v", "main"]));
+
+        let scaled_cfg = VideoEncoderConfig::new(Codec::H264, 1920, 1080, 60, 15_000_000, true);
+        let scaled = ddagrab_args(0, &scaled_cfg, Some((2560, 1440)), true);
+        let vf = scaled.windows(2).find(|w| w[0] == "-vf").map(|w| w[1].as_str()).unwrap();
+        assert!(vf.contains("scale=1920:1080"));
+        assert!(vf.contains("pad=1920:1080"));
+        assert!(vf.contains("format=nv12"));
     }
 
     #[test]
@@ -743,6 +1263,73 @@ mod tests {
         let c = q.next(99_000).unwrap();
         assert_eq!((c.data, c.pts_us), (p2, 66_000));
         assert!(q.next(99_000).is_none());
+    }
+
+    #[test]
+    fn decoder_backpressure_drops_until_keyframe_throttles_pli_and_detects_stall() {
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        let mut bp = DecoderBackpressure::default();
+        let mut pts = 0u64;
+        let t0 = Instant::now();
+
+        // First frame fills the capacity-1 queue.
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[1, 2, 3], true, 0, t0, || true).unwrap(), PushStatus::Pushed);
+        assert_eq!(pts, 1);
+
+        // Second frame hits Full (not Err) and marks awaiting_keyframe.
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[4, 5, 6], false, 0, t0 + Duration::from_millis(100), || true).unwrap(), PushStatus::Full);
+        assert_eq!(pts, 1);
+
+        // Even after queue drains, delta frames are skipped until a keyframe arrives.
+        let _ = rx.try_recv().unwrap();
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[7, 8], false, 1, t0 + Duration::from_millis(200), || true).unwrap(), PushStatus::Full);
+        assert_eq!(pts, 1);
+        assert!(rx.try_recv().is_err());
+
+        // Keyframe resumes pushing and clears awaiting_keyframe.
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[9, 10], true, 1, t0 + Duration::from_millis(300), || true).unwrap(), PushStatus::Pushed);
+        assert_eq!(pts, 2);
+
+        // PLI requests are throttled to at most once per 1s.
+        assert!(bp.take_pli_request(t0));
+        assert!(!bp.take_pli_request(t0 + Duration::from_millis(500)));
+        assert!(!bp.take_pli_request(t0 + Duration::from_millis(999)));
+        assert!(bp.take_pli_request(t0 + Duration::from_secs(1)));
+        assert!(!bp.take_pli_request(t0 + Duration::from_millis(1500)));
+
+        // Stall detection: queue is currently full (pts=2 packet in rx).
+        // Progressing decoded count resets the 4s timer.
+        let t_stall = t0 + Duration::from_secs(2);
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[1], true, 5, t_stall, || true).unwrap(), PushStatus::Full);
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[1], true, 5, t_stall + Duration::from_secs(3), || true).unwrap(), PushStatus::Full);
+        assert_eq!(bp.try_push(&tx, Codec::Vp8, &mut pts, &[1], true, 6, t_stall + Duration::from_secs(4), || true).unwrap(), PushStatus::Full);
+        // Unchanged decoded count for 4s triggers stall error.
+        let err = bp.try_push(&tx, Codec::Vp8, &mut pts, &[1], true, 6, t_stall + Duration::from_secs(8), || true).unwrap_err();
+        assert!(err.to_string().contains("stalled"));
+
+        // Dead process returns exited error instead of Full.
+        let err = bp.try_push(&tx, Codec::Vp8, &mut pts, &[1], false, 6, t_stall + Duration::from_secs(9), || false).unwrap_err();
+        assert!(err.to_string().contains("exited"));
+    }
+
+    #[test]
+    fn split_access_units_handles_three_and_four_byte_aud() {
+        let mut buf = vec![0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x65, 1, 2, 0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 3, 0, 0, 1, 9, 0xf0];
+        let mut out = Vec::new();
+        split_access_units(&mut buf, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], vec![0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x65, 1, 2]);
+        assert_eq!(out[1], vec![0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 3]);
+    }
+
+    #[test]
+    fn ddagrab_native_nvenc_converts_to_nv12_without_ldkfs() {
+        let cfg = VideoEncoderConfig::new(Codec::H264, 1920, 1080, 60, 4_000_000, true);
+        let args = ddagrab_args(0, &cfg, Some((1920, 1080)), true);
+        assert!(args.iter().any(|a| a.contains("format=nv12")));
+        assert!(!args.iter().any(|a| a == "-ldkfs"));
     }
 
     #[test]

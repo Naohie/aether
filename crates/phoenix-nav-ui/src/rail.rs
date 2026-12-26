@@ -5,7 +5,7 @@ use std::{
 };
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, PresentTransitionExt,
+    AnchoredPositionMode, AnimationExt, AnyElement, App, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, PresentTransitionExt,
     Render, SharedString, Styled, Window, anchored, deferred, div, img, point, prelude::*, px,
 };
 use phoenix_model::{Guild, Id, ImageRef};
@@ -471,10 +471,21 @@ pub fn right_tooltip_el(head: AnyElement, extra: Option<gpui::Div>, item_h: f32)
                 .flex()
                 .items_center()
                 .child(pointer)
-                .child(card.present_transition("rail-tip-zoom", Some(phoenix_ui_kit::hover::tip_transition((0., 0.5)))))
+                .child(card.present_transition(
+                    "rail-tip-zoom",
+                    Some(
+                        gpui::Transition::ease(phoenix_base::prefs::motion(150), EASE_OUT_QUINT)
+                            .origin(0., 0.5)
+                            .scale(0.94, 1.)
+                            .opacity(0., 1.),
+                    ),
+                ))
                 .present_transition(
                     "rail-tip",
-                    Some(gpui::Transition::ease(phoenix_base::prefs::motion(100), EASE_OUT_QUINT).translate(point(z(4.), z(0.)), point(px(0.), px(0.)))),
+                    Some(
+                        gpui::Transition::ease(phoenix_base::prefs::motion(150), EASE_OUT_QUINT)
+                            .translate(point(z(-6.), z(0.)), point(px(0.), px(0.))),
+                    ),
                 ),
         ),
     )
@@ -483,6 +494,8 @@ pub fn right_tooltip_el(head: AnyElement, extra: Option<gpui::Div>, item_h: f32)
 }
 
 pub fn pill(key: u64, selected: bool, hover: bool, unread: bool) -> AnyElement {
+    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(Instant::now);
     let target = if selected {
         40.
     } else if hover {
@@ -500,9 +513,35 @@ pub fn pill(key: u64, selected: bool, hover: bool, unread: bool) -> AnyElement {
         }
         *e
     });
-    let ms = phoenix_base::prefs::motion(PILL_MS);
-    let t = (from != to && at.elapsed() < ms).then(|| gpui::Transition::ease(ms, EASE_OUT_QUINT).start(at).height(z(from), z(to)));
-    let bar = div().w(z(4.)).rounded_r(z(4.)).bg(c(Palette::TEXT_HEADER)).h(z(if t.is_some() { to.max(from) } else { to })).present_transition(ElementId::NamedInteger("pill".into(), key), t);
+    let ms = phoenix_base::prefs::motion(220);
+    let reduced = phoenix_base::prefs::reduced_motion();
+    let elapsed = at.elapsed();
+    let bar: AnyElement = if !reduced && (from - to).abs() > 0.01 && elapsed < ms {
+        let rem = ms.saturating_sub(elapsed);
+        let done = elapsed.as_secs_f32() / ms.as_secs_f32().max(0.001);
+        let ease = phoenix_ui_kit::hover::cubic_bezier(
+            phoenix_ui_kit::hover::IOS_EASE.0,
+            phoenix_ui_kit::hover::IOS_EASE.1,
+            phoenix_ui_kit::hover::IOS_EASE.2,
+            phoenix_ui_kit::hover::IOS_EASE.3,
+        );
+        let start = at.saturating_duration_since(base).as_nanos() as u64;
+        div()
+            .w(z(4.))
+            .rounded_r(z(4.))
+            .bg(c(Palette::TEXT_HEADER))
+            .with_animation(
+                ElementId::NamedInteger("pill-anim".into(), key ^ start),
+                gpui::Animation::new(rem),
+                move |d, t| {
+                    let y = ease((done + (1.0 - done) * t).clamp(0.0, 1.0));
+                    d.h(z(from + (to - from) * y))
+                },
+            )
+            .into_any_element()
+    } else {
+        div().w(z(4.)).rounded_r(z(4.)).bg(c(Palette::TEXT_HEADER)).h(z(to)).into_any_element()
+    };
     div().absolute().left_0().top_0().h_full().w(z(4.)).flex().items_center().child(bar).into_any_element()
 }
 
@@ -671,8 +710,8 @@ pub fn corners<E: Styled>(el: E, r: [f32; 4]) -> E {
     el.rounded_tl(z(r[0])).rounded_tr(z(r[1])).rounded_br(z(r[2])).rounded_bl(z(r[3]))
 }
 
-pub fn guild_inner(g: &Guild, size: f32, r: [f32; 4], play: bool) -> AnyElement {
-    match &g.icon {
+pub fn guild_icon_content(icon: &ImageRef, acronym: &SharedString, size: f32, r: [f32; 4], play: bool) -> AnyElement {
+    match icon {
         ImageRef::Url(u) if phoenix_media::is_animated(u) => {
             let still = corners(phoenix_media::lru::cached(img(phoenix_media::static_variant(u))).size(z(size)), r);
             if !(play && phoenix_media::emoji::window_focused()) {
@@ -702,10 +741,10 @@ pub fn guild_inner(g: &Guild, size: f32, r: [f32; 4], play: bool) -> AnyElement 
             .text_size(z(10.))
             .line_height(z(size))
             .font_weight(FontWeight::NORMAL)
-            .child(g.acronym.clone())
+            .child(acronym.clone())
             .into_any_element(),
         _ => div()
-            .text_size(z(match g.acronym.chars().count() {
+            .text_size(z(match acronym.chars().count() {
                 0..=2 => 18.,
                 3 | 4 => 16.,
                 5 => 14.,
@@ -713,9 +752,13 @@ pub fn guild_inner(g: &Guild, size: f32, r: [f32; 4], play: bool) -> AnyElement 
                 _ => 10.,
             }))
             .font_weight(FontWeight::MEDIUM)
-            .child(g.acronym.clone())
+            .child(acronym.clone())
             .into_any_element(),
     }
+}
+
+pub fn guild_inner(g: &Guild, size: f32, r: [f32; 4], play: bool) -> AnyElement {
+    guild_icon_content(&g.icon, &g.acronym, size, r, play)
 }
 
 #[derive(Clone)]

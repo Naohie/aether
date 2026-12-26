@@ -17,9 +17,11 @@ pub mod shortcuts;
 pub mod sounds;
 pub mod splash;
 pub mod streamer;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod tray;
+#[cfg(windows)]
+mod tray_windows;
 pub mod tts;
 pub mod updater;
 
-pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/discord-phoenix.png");
+pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/aether.png");

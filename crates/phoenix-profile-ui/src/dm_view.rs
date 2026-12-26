@@ -769,7 +769,16 @@ fn panel<H: DmProfileHost>(app: &H, uid: Id, cx: &mut Context<H>) -> AnyElement 
                     .flex_col()
                     .gap(z(8.))
                     .child(section_title(if bot { t!("profile.created_on") } else { t!("profile.member_since") }).mb(z(0.)))
-                    .child(div().text_size(z(14.)).line_height(z(18.)).text_color(c(tok(idx::TEXT_DEFAULT))).child(H::format_date(t))),
+                    .child(div().text_size(z(14.)).line_height(z(18.)).text_color(c(tok(idx::TEXT_DEFAULT))).child(H::format_date(t)))
+                    .when(crate::sections::show_account_dates(), |d| {
+                        d.child(
+                            div()
+                                .text_size(z(12.))
+                                .line_height(z(16.))
+                                .text_color(c(tok(idx::TEXT_MUTED)))
+                                .child(format!("{}: {}", phoenix_i18n::tr("Created", "Создан"), crate::sections::format_created_date(uid.0))),
+                        )
+                    }),
             );
         }
         let cards: Vec<AnyElement> = widget_card(app, uid, theme.is_some(), cx)

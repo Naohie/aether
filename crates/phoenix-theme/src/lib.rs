@@ -245,20 +245,222 @@ pub fn theme_index(t: AppTheme) -> u8 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PurplePreset {
+    #[default]
+    Off,
+    AetherSky,
+    BoborPurple,
+    MidnightViolet,
+    RezePlum,
+    AdaptivePhoto,
+}
+
+static BOBOR_PRESET: AtomicU8 = AtomicU8::new(0);
+static BOBOR_GLASS: AtomicBool = AtomicBool::new(false);
+static BOBOR_ACCENT: AtomicU32 = AtomicU32::new(0);
+static PANEL_TRANSLUCENCY: AtomicBool = AtomicBool::new(false);
+static PANEL_OPACITY_BITS: AtomicU32 = AtomicU32::new(0x3F14_7AE1); // 0.58_f32.to_bits()
+static ADAPTIVE_PALETTE: parking_lot::RwLock<(u32, [u32; 6])> = parking_lot::RwLock::new((
+    0x8B5CF6,
+    [0x130D1E, 0x1A1229, 0x221836, 0x2A1E42, 0x352652, 0x412F64],
+));
+
+pub fn set_adaptive_palette(accent: u32, surfaces: [u32; 6]) {
+    let clean_accent = accent & 0x00FF_FFFF;
+    let clean_surfaces = [
+        surfaces[0] & 0x00FF_FFFF,
+        surfaces[1] & 0x00FF_FFFF,
+        surfaces[2] & 0x00FF_FFFF,
+        surfaces[3] & 0x00FF_FFFF,
+        surfaces[4] & 0x00FF_FFFF,
+        surfaces[5] & 0x00FF_FFFF,
+    ];
+    let mut guard = ADAPTIVE_PALETTE.write();
+    if *guard != (clean_accent, clean_surfaces) {
+        *guard = (clean_accent, clean_surfaces);
+        drop(guard);
+        bump_style_generation();
+    }
+}
+
+pub fn set_panel_translucency(active: bool, panel_opacity: f32) {
+    let clamped = panel_opacity.clamp(0.20, 0.95);
+    let bits = clamped.to_bits();
+    let prev_active = PANEL_TRANSLUCENCY.swap(active, Ordering::Relaxed);
+    let prev_bits = PANEL_OPACITY_BITS.swap(bits, Ordering::Relaxed);
+    if prev_active != active || prev_bits != bits {
+        bump_style_generation();
+    }
+}
+
+pub fn set_bobor_theme(preset: PurplePreset, glass_panels: bool, custom_accent: Option<u32>) {
+    let p = match preset {
+        PurplePreset::Off => 0,
+        PurplePreset::BoborPurple => 1,
+        PurplePreset::MidnightViolet => 2,
+        PurplePreset::RezePlum => 3,
+        PurplePreset::AdaptivePhoto => 4,
+        PurplePreset::AetherSky => 5,
+    };
+    let a = custom_accent.map(|c| 0xFF00_0000 | (c & 0x00FF_FFFF)).unwrap_or(0);
+    let prev_p = BOBOR_PRESET.swap(p, Ordering::Relaxed);
+    let prev_g = BOBOR_GLASS.swap(glass_panels, Ordering::Relaxed);
+    let prev_a = BOBOR_ACCENT.swap(a, Ordering::Relaxed);
+    if prev_p != p || prev_g != glass_panels || prev_a != a {
+        bump_style_generation();
+    }
+}
+
+pub fn bobor_preset() -> PurplePreset {
+    match BOBOR_PRESET.load(Ordering::Relaxed) {
+        1 => PurplePreset::BoborPurple,
+        2 => PurplePreset::MidnightViolet,
+        3 => PurplePreset::RezePlum,
+        4 => PurplePreset::AdaptivePhoto,
+        5 => PurplePreset::AetherSky,
+        _ => PurplePreset::Off,
+    }
+}
+
+fn rgba_u32(rgb: u32, alpha: u8) -> u32 {
+    ((rgb & 0x00FF_FFFF) << 8) | alpha as u32
+}
+
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |shift: u32| {
+        let ca = ((a >> shift) & 0xFF) as f32;
+        let cb = ((b >> shift) & 0xFF) as f32;
+        (ca + (cb - ca) * t).clamp(0.0, 255.0).round() as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn bobor_override(i: usize) -> Option<u32> {
+    let preset = bobor_preset();
+    if preset == PurplePreset::Off {
+        return None;
+    }
+
+    let (default_accent, default_light, default_dark, surfaces) = match preset {
+        PurplePreset::AetherSky => (
+            0x7CC4FA,
+            0xBAE6FD,
+            0x38BDF8,
+            (0x0D1522, 0x121D2E, 0x18263C, 0x20314D, 0x293E60, 0x344E76),
+        ),
+        PurplePreset::BoborPurple => (
+            0x8B5CF6,
+            0xA855F7,
+            0x7C3AED,
+            (0x130D1E, 0x1A1229, 0x221836, 0x2A1E42, 0x352652, 0x412F64),
+        ),
+        PurplePreset::MidnightViolet => (
+            0x9333EA,
+            0xA855F7,
+            0x7C3AED,
+            (0x0B0814, 0x120D1F, 0x19122B, 0x221838, 0x2B2046, 0x362857),
+        ),
+        PurplePreset::RezePlum => (
+            0xB565F2,
+            0xC084FC,
+            0x9333EA,
+            (0x170E1A, 0x1F1424, 0x291B30, 0x34233C, 0x402B4A, 0x4D3459),
+        ),
+        PurplePreset::AdaptivePhoto => {
+            let (a, s) = *ADAPTIVE_PALETTE.read();
+            (
+                a,
+                mix_rgb(a, 0xFFFFFF, 0.22),
+                mix_rgb(a, 0x000000, 0.16),
+                (s[0], s[1], s[2], s[3], s[4], s[5]),
+            )
+        }
+        PurplePreset::Off => return None,
+    };
+
+    let custom = BOBOR_ACCENT.load(Ordering::Relaxed);
+    let (accent, accent_light, accent_dark) = if custom != 0 {
+        let base = custom & 0x00FF_FFFF;
+        (base, mix_rgb(base, 0xFFFFFF, 0.22), mix_rgb(base, 0x000000, 0.16))
+    } else {
+        (default_accent, default_light, default_dark)
+    };
+
+    let light = is_light();
+    match i {
+        idx::BACKGROUND_BRAND | idx::BRAND_500 => return Some(rgba_u32(accent, 0xFF)),
+        idx::BRAND_400 => return Some(rgba_u32(accent_light, 0xFF)),
+        idx::BRAND_460 => return Some(rgba_u32(mix_rgb(accent, accent_light, 0.45), 0xFF)),
+        idx::BRAND_560 => return Some(rgba_u32(accent_dark, 0xFF)),
+        idx::TEXT_BRAND | idx::TEXT_LINK => return Some(rgba_u32(if light { accent_dark } else { accent_light }, 0xFF)),
+        idx::MENTION_FOREGROUND => {
+            return Some(rgba_u32(if light { accent_dark } else { mix_rgb(accent_light, 0xFFFFFF, 0.35) }, 0xFF));
+        }
+        idx::MENTION_BACKGROUND => return Some(rgba_u32(accent, if light { 0x26 } else { 0x3D })),
+        _ => {}
+    }
+
+    if light {
+        return None;
+    }
+
+    let glass = BOBOR_GLASS.load(Ordering::Relaxed);
+    let (lowest, lower, low, surf_high, surf_higher, surf_highest) = surfaces;
+    match i {
+        idx::BACKGROUND_BASE_LOWEST | idx::APP_FRAME_BACKGROUND => Some(rgba_u32(lowest, if glass { 0xBC } else { 0xFF })),
+        idx::BACKGROUND_BASE_LOWER => Some(rgba_u32(lower, if glass { 0xCC } else { 0xFF })),
+        idx::BACKGROUND_BASE_LOW => Some(rgba_u32(low, if glass { 0xCC } else { 0xFF })),
+        idx::CHAT_BACKGROUND_DEFAULT => Some(rgba_u32(low, if glass { 0xD0 } else { 0xFF })),
+        idx::BACKGROUND_SURFACE_HIGH => Some(rgba_u32(surf_high, if glass { 0xD8 } else { 0xFF })),
+        idx::BACKGROUND_SURFACE_HIGHER => Some(rgba_u32(surf_higher, if glass { 0xE4 } else { 0xFF })),
+        idx::BACKGROUND_SURFACE_HIGHEST => Some(rgba_u32(surf_highest, if glass { 0xE4 } else { 0xFF })),
+        idx::BACKGROUND_MOD_SUBTLE => Some(rgba_u32(accent_light, 0x18)),
+        idx::BACKGROUND_MOD_MUTED => Some(rgba_u32(accent_light, 0x22)),
+        idx::BACKGROUND_MOD_STRONG => Some(rgba_u32(accent_light, 0x34)),
+        idx::BORDER_SUBTLE => Some(rgba_u32(accent_light, 0x24)),
+        idx::BORDER_MUTED => Some(rgba_u32(accent_light, 0x1A)),
+        idx::APP_FRAME_BORDER => Some(rgba_u32(accent_light, 0x2E)),
+        idx::SPOILER_HIDDEN_BACKGROUND => Some(rgba_u32(surf_higher, 0xFF)),
+        _ => None,
+    }
+}
+
+fn apply_panel_translucency(i: usize, color: u32) -> u32 {
+    if !PANEL_TRANSLUCENCY.load(Ordering::Relaxed) {
+        return color;
+    }
+    let opacity = f32::from_bits(PANEL_OPACITY_BITS.load(Ordering::Relaxed)).clamp(0.20, 0.95);
+    let scaled = match i {
+        idx::APP_FRAME_BACKGROUND | idx::BACKGROUND_BASE_LOWEST => (opacity * 0.88).clamp(0.20, 0.95),
+        idx::BACKGROUND_BASE_LOWER | idx::BACKGROUND_BASE_LOW | idx::CHAT_BACKGROUND_DEFAULT => opacity,
+        idx::BACKGROUND_SURFACE_HIGH | idx::BACKGROUND_SURFACE_HIGHER | idx::BACKGROUND_SURFACE_HIGHEST => {
+            (opacity * 1.08).clamp(0.20, 0.95)
+        }
+        _ => return color,
+    };
+    let alpha = (scaled * 255.0).round().clamp(0.0, 255.0) as u32;
+    (color & 0xFFFF_FF00) | alpha
+}
+
 pub fn resolve(hex: u32) -> u32 {
     if is_token(hex) {
-        if let Some(v) = hot::color((hex & 0xFFFF) as usize) {
-            return v;
-        }
-        if let Some(v) = crate::profile_theme::lookup((hex & 0xFFFF) as usize) {
-            return v;
-        }
         let i = (hex & 0xFFFF) as usize;
-        if let Some(v) = client_theme::lookup(i) {
-            return saturate(v);
+        if let Some(v) = hot::color(i) {
+            return v;
         }
-        let tables = if high_contrast() { &generated::THEMES_HC } else { &generated::THEMES };
-        saturate(tables[THEME.load(Ordering::Relaxed) as usize][i])
+        if let Some(v) = crate::profile_theme::lookup(i) {
+            return v;
+        }
+        let base = if let Some(v) = client_theme::lookup(i) {
+            saturate(v)
+        } else if let Some(v) = bobor_override(i) {
+            saturate(v)
+        } else {
+            let tables = if high_contrast() { &generated::THEMES_HC } else { &generated::THEMES };
+            saturate(tables[THEME.load(Ordering::Relaxed) as usize][i])
+        };
+        apply_panel_translucency(i, base)
     } else {
         hex
     }
@@ -433,5 +635,73 @@ mod density_tests {
         for d in Density::ALL {
             assert_eq!(Density::from_key(d.key()), Some(d));
         }
+    }
+}
+
+#[cfg(test)]
+mod bobor_theme_tests {
+    use super::*;
+
+    #[test]
+    fn bobor_purple_theme_overrides() {
+        THEME.store(theme_index(AppTheme::Dark), Ordering::Relaxed);
+        set_bobor_theme(PurplePreset::Off, false, None);
+        assert_eq!(bobor_preset(), PurplePreset::Off);
+
+        // Off leaves tokens identical to generated table.
+        assert_eq!(resolve(Palette::BG_TERTIARY), generated::DARK[idx::BACKGROUND_BASE_LOWEST]);
+        assert_eq!(resolve(Palette::BLURPLE), generated::DARK[idx::BACKGROUND_BRAND]);
+
+        // BoborPurple remaps base and brand tokens to purple.
+        let gen_before = style_generation();
+        set_bobor_theme(PurplePreset::BoborPurple, false, None);
+        assert_eq!(bobor_preset(), PurplePreset::BoborPurple);
+        assert!(style_generation() > gen_before);
+        assert_eq!(resolve(Palette::BG_TERTIARY), 0x130D1EFF);
+        assert_eq!(resolve(Palette::BG_BASE_LOW), 0x221836FF);
+        assert_eq!(resolve(Palette::BLURPLE), 0x8B5CF6FF);
+
+        // Custom accent overrides brand token.
+        set_bobor_theme(PurplePreset::BoborPurple, false, Some(0xE879F9));
+        assert_eq!(resolve(Palette::BLURPLE), 0xE879F9FF);
+
+        // Glass panels reduces surface alpha below 0xFF.
+        set_bobor_theme(PurplePreset::RezePlum, true, None);
+        let bg_alpha = resolve(Palette::BG_TERTIARY) & 0xFF;
+        let chat_alpha = resolve(Palette::INPUT_BG) & 0xFF;
+        assert!(bg_alpha < 0xFF);
+        assert!(chat_alpha < 0xFF);
+
+        // Light theme keeps light surfaces while applying purple brand accent.
+        THEME.store(theme_index(AppTheme::Light), Ordering::Relaxed);
+        assert_eq!(resolve(Palette::BG_TERTIARY), generated::LIGHT[idx::BACKGROUND_BASE_LOWEST]);
+        assert_eq!(resolve(Palette::BLURPLE), 0xB565F2FF);
+
+        // AdaptivePhoto uses custom palette from set_adaptive_palette.
+        THEME.store(theme_index(AppTheme::Dark), Ordering::Relaxed);
+        set_adaptive_palette(0xE11D48, [0x10080C, 0x180D12, 0x22121A, 0x2D1822, 0x391F2B, 0x462635]);
+        set_bobor_theme(PurplePreset::AdaptivePhoto, false, None);
+        assert_eq!(bobor_preset(), PurplePreset::AdaptivePhoto);
+        assert_eq!(resolve(Palette::BLURPLE), 0xE11D48FF);
+        assert_eq!(resolve(Palette::BG_TERTIARY), 0x10080CFF);
+        assert_eq!(resolve(Palette::BG_BASE_LOW), 0x22121AFF);
+
+        // Independent panel translucency works even when PurplePreset::Off (Classic).
+        set_bobor_theme(PurplePreset::Off, false, None);
+        set_panel_translucency(true, 0.58);
+        let classic_bg = resolve(Palette::BG_TERTIARY);
+        let classic_chat = resolve(Palette::INPUT_BG);
+        let classic_high = resolve(Palette::BG_FLOATING);
+        assert_eq!(classic_bg >> 8, generated::DARK[idx::BACKGROUND_BASE_LOWEST] >> 8);
+        assert_eq!(classic_bg & 0xFF, (0.58_f32 * 0.88 * 255.0).round() as u32);
+        assert_eq!(classic_chat & 0xFF, (0.58_f32 * 255.0).round() as u32);
+        assert_eq!(classic_high & 0xFF, (0.58_f32 * 1.08 * 255.0).round() as u32);
+        // Non-surface tokens remain opaque.
+        assert_eq!(resolve(Palette::BLURPLE) & 0xFF, 0xFF);
+
+        // Restore defaults.
+        set_panel_translucency(false, 1.0);
+        THEME.store(theme_index(AppTheme::Dark), Ordering::Relaxed);
+        set_bobor_theme(PurplePreset::Off, false, None);
     }
 }

@@ -1,5 +1,9 @@
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, IntoElement, MouseButton, ParentElement,
@@ -31,6 +35,51 @@ fn tk(i: usize) -> Hsla {
     c(tok(i))
 }
 
+static BOBOR_CALL_TIMER: AtomicBool = AtomicBool::new(false);
+static BOBOR_VOICE_BOOST_400: AtomicBool = AtomicBool::new(false);
+static BOBOR_SPEAKING_OVERLAY: AtomicBool = AtomicBool::new(false);
+static AETHER_EQUALIZER: AtomicBool = AtomicBool::new(false);
+static AETHER_VOICE_LOG: AtomicBool = AtomicBool::new(false);
+static AETHER_FAKE_DEAFEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_bobor_voice_flags(call_timer: bool, voice_boost_400: bool, speaking_overlay: bool) {
+    BOBOR_CALL_TIMER.store(call_timer, Ordering::Relaxed);
+    BOBOR_VOICE_BOOST_400.store(voice_boost_400, Ordering::Relaxed);
+    BOBOR_SPEAKING_OVERLAY.store(speaking_overlay, Ordering::Relaxed);
+}
+
+pub fn set_aether_voice_extras(equalizer: bool, voice_log: bool, fake_deafen: bool) {
+    AETHER_EQUALIZER.store(equalizer, Ordering::Relaxed);
+    AETHER_VOICE_LOG.store(voice_log, Ordering::Relaxed);
+    AETHER_FAKE_DEAFEN.store(fake_deafen, Ordering::Relaxed);
+}
+
+fn voice_log_store() -> &'static Mutex<VecDeque<String>> {
+    static LOG: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(VecDeque::with_capacity(12)))
+}
+
+pub fn record_voice_log(entry: String) {
+    let ts = chrono::Local::now().format("%H:%M");
+    let line = format!("[{ts}] {entry}");
+    let mut log = voice_log_store().lock().unwrap_or_else(|e| e.into_inner());
+    if log.len() >= 12 {
+        log.pop_front();
+    }
+    log.push_back(line);
+}
+
+fn format_call_duration(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
 thread_local! {
     static USER_MENU: Cell<Option<(Id, Point<Pixels>)>> = const { Cell::new(None) };
     static POPOUT: Cell<Option<Tab>> = const { Cell::new(None) };
@@ -40,6 +89,8 @@ thread_local! {
     static AUDIO_FULL: Cell<bool> = const { Cell::new(false) };
     static AUDIO_GROUP: Cell<[Option<gpui::Bounds<Pixels>>; 2]> = const { Cell::new([None; 2]) };
     static CAMERA_MENU: RefCell<Option<(Point<Pixels>, Vec<String>)>> = const { RefCell::new(None) };
+    static CONNECTED_SINCE: RefCell<Option<Instant>> = const { RefCell::new(None) };
+    static VOICE_LOG_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 type AudioMenu = (Audio, Point<Pixels>, Vec<String>);
@@ -282,7 +333,7 @@ pub fn toggle_call_audio_menu(pos: Point<Pixels>) {
     AUDIO_FULL.with(|f| f.set(true));
 }
 
-fn device_submenu(kind: Audio, devices: Vec<String>) -> MenuItem {
+fn device_submenu<H: VoicePanelHost>(kind: Audio, devices: Vec<String>, entity: Entity<H>) -> MenuItem {
     let current = {
         let p = prefs().lock();
         if kind == Audio::Mic {
@@ -291,10 +342,12 @@ fn device_submenu(kind: Audio, devices: Vec<String>) -> MenuItem {
             p.output_device.clone()
         }
     };
+    let e_def = entity.clone();
     let mut list = vec![MenuItem::radio(
         t!("voice.default"),
         current.is_none(),
-        move |_, _, _| {
+        move |_, _, cx| {
+            AUDIO_MENU.with(|m| *m.borrow_mut() = None);
             update(
                 move |p| {
                     if kind == Audio::Mic {
@@ -304,13 +357,16 @@ fn device_submenu(kind: Audio, devices: Vec<String>) -> MenuItem {
                     }
                 },
                 true,
-            )
+            );
+            e_def.update(cx, |_, cx| cx.notify());
         },
     )];
     for d in devices {
         let on = current.as_deref() == Some(d.as_str());
         let name = d.clone();
-        list.push(MenuItem::radio(d, on, move |_, _, _| {
+        let e_item = entity.clone();
+        list.push(MenuItem::radio(d, on, move |_, _, cx| {
+            AUDIO_MENU.with(|m| *m.borrow_mut() = None);
             let name = name.clone();
             update(
                 move |p| {
@@ -321,7 +377,8 @@ fn device_submenu(kind: Audio, devices: Vec<String>) -> MenuItem {
                     }
                 },
                 true,
-            )
+            );
+            e_item.update(cx, |_, cx| cx.notify());
         }));
     }
     MenuItem::Submenu {
@@ -545,7 +602,7 @@ fn audio_menu<H: VoicePanelHost>(
             )
         })
     });
-    let mut items = vec![device_submenu(kind, devices)];
+    let mut items = vec![device_submenu(kind, devices, e.clone())];
     if kind == Audio::Mic {
         items.push(profile_submenu());
     }
@@ -553,6 +610,7 @@ fn audio_menu<H: VoicePanelHost>(
         items.push(device_submenu(
             Audio::Deafen,
             phoenix_voice_session::call::devices().1,
+            e.clone(),
         ));
     }
     items.push(MenuItem::Separator);
@@ -792,6 +850,234 @@ pub fn self_speaking_ring<H: VoicePanelHost>(app: &H) -> Option<AnyElement> {
         .map(|inset| self_speaking_overlay(inset, soundboard))
 }
 
+fn aether_equalizer(connected: bool) -> AnyElement {
+    let (in_lvl, out_lvl) = phoenix_voice::audio::live_audio_levels();
+    let bars = [
+        (in_lvl * 0.65 + out_lvl * 0.35) * 0.55,
+        (in_lvl * 0.80 + out_lvl * 0.20) * 0.82,
+        (in_lvl * 0.90 + out_lvl * 0.10) * 1.00,
+        (in_lvl * 0.55 + out_lvl * 0.45) * 0.92,
+        (out_lvl * 0.55 + in_lvl * 0.45) * 0.95,
+        (out_lvl * 0.90 + in_lvl * 0.10) * 1.00,
+        (out_lvl * 0.80 + in_lvl * 0.20) * 0.78,
+        (out_lvl * 0.65 + in_lvl * 0.35) * 0.52,
+    ];
+    div()
+        .id("aether-voice-eq")
+        .flex_1()
+        .min_w_0()
+        .h(z(24.))
+        .px(z(6.))
+        .py(z(3.))
+        .rounded(z(6.))
+        .bg(tk(idx::BACKGROUND_BASE_LOWER))
+        .border_1()
+        .border_color(gpui::hsla(272. / 360., 0.70, 0.60, 0.28))
+        .flex()
+        .items_end()
+        .gap(z(3.))
+        .children(bars.into_iter().map(|raw| {
+            let v = raw.clamp(0.0, 1.0);
+            let h_px = (3.0 + v * 14.0).round();
+            div()
+                .flex_1()
+                .h(z(h_px))
+                .rounded(z(2.))
+                .bg(gpui::hsla(272. / 360., 0.82, 0.64, 0.30 + 0.70 * v))
+        }))
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, w, _| {
+                    if w.is_window_active() {
+                        let (i, o) = phoenix_voice::audio::live_audio_levels();
+                        if i > 0.01 || o > 0.01 || connected {
+                            w.request_animation_frame();
+                        }
+                    }
+                },
+            )
+            .size_0(),
+        )
+        .into_any_element()
+}
+
+fn aether_fake_deafen_button<H: VoicePanelHost>(cx: &mut Context<H>) -> AnyElement {
+    let on = phoenix_voice::audio::fake_deafen();
+    let (bg, border, fg) = if on {
+        (
+            gpui::hsla(272. / 360., 0.75, 0.58, 0.22),
+            gpui::hsla(272. / 360., 0.80, 0.66, 0.65),
+            gpui::hsla(272. / 360., 0.90, 0.82, 1.0),
+        )
+    } else {
+        (
+            tk(idx::CONTROL_SECONDARY_BACKGROUND_DEFAULT),
+            c(Palette::BORDER_MUTED),
+            tk(idx::CONTROL_SECONDARY_TEXT_DEFAULT),
+        )
+    };
+    div()
+        .id("aether-fake-deafen")
+        .h(z(24.))
+        .px(z(8.))
+        .rounded(z(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .hover(|s| {
+            s.bg(if on {
+                gpui::hsla(272. / 360., 0.75, 0.58, 0.32)
+            } else {
+                tk(idx::CONTROL_SECONDARY_BACKGROUND_HOVER)
+            })
+        })
+        .cursor_pointer()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(4.))
+        .text_size(z(11.))
+        .line_height(z(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(icon(Icon::HeadphonesOff, 12. * phoenix_theme::zoom(), fg))
+        .child("Fake Deaf")
+        .on_click(cx.listener(move |_, _, _, cx| {
+            let next = !on;
+            phoenix_voice::audio::set_fake_deafen(next);
+            phoenix_voice_session::call::sync_fake_deafen();
+            if AETHER_VOICE_LOG.load(Ordering::Relaxed) {
+                record_voice_log(if next {
+                    "Fake Deafen ON".into()
+                } else {
+                    "Fake Deafen OFF".into()
+                });
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+fn aether_voice_log_strip<H: VoicePanelHost>(cx: &mut Context<H>) -> AnyElement {
+    let open = VOICE_LOG_OPEN.with(Cell::get);
+    let (total, recent): (usize, Vec<String>) = {
+        let log = voice_log_store().lock().unwrap_or_else(|e| e.into_inner());
+        let skip = log.len().saturating_sub(4);
+        (log.len(), log.iter().skip(skip).cloned().collect())
+    };
+    div()
+        .id("aether-voice-log")
+        .rounded(z(6.))
+        .bg(tk(idx::BACKGROUND_BASE_LOWER))
+        .border_1()
+        .border_color(c(Palette::BORDER_MUTED))
+        .px(z(8.))
+        .py(z(4.))
+        .flex()
+        .flex_col()
+        .gap(z(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(z(6.))
+                .child(
+                    div()
+                        .id("aether-voice-log-toggle")
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(z(4.))
+                        .text_size(z(11.))
+                        .line_height(z(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tk(idx::TEXT_SUBTLE))
+                        .hover(|s| s.text_color(tk(idx::TEXT_DEFAULT)))
+                        .child(if open { "▾" } else { "▸" })
+                        .child(format!("Voice Log ({total})"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            VOICE_LOG_OPEN.with(|v| v.set(!v.get()));
+                            cx.notify();
+                        })),
+                )
+                .when(total > 0, |d| {
+                    d.child(
+                        div()
+                            .id("aether-voice-log-clear")
+                            .px(z(5.))
+                            .py(z(1.))
+                            .rounded(z(4.))
+                            .cursor_pointer()
+                            .text_size(z(10.))
+                            .line_height(z(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(Palette::TEXT_MUTED))
+                            .hover(|s| {
+                                s.bg(tk(idx::CONTROL_SECONDARY_BACKGROUND_HOVER))
+                                    .text_color(tk(idx::TEXT_DEFAULT))
+                            })
+                            .child("Clear")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                voice_log_store()
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clear();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .id("aether-voice-log-hide")
+                        .px(z(5.))
+                        .py(z(1.))
+                        .rounded(z(4.))
+                        .cursor_pointer()
+                        .text_size(z(11.))
+                        .line_height(z(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(Palette::TEXT_MUTED))
+                        .hover(|s| {
+                            s.bg(tk(idx::CONTROL_SECONDARY_BACKGROUND_HOVER))
+                                .text_color(tk(idx::TEXT_DEFAULT))
+                        })
+                        .child("✕")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            AETHER_VOICE_LOG.store(false, Ordering::Relaxed);
+                            cx.notify();
+                        })),
+                ),
+        )
+        .when(open, |d| {
+            if recent.is_empty() {
+                d.child(
+                    div()
+                        .text_size(z(11.))
+                        .line_height(z(14.))
+                        .text_color(c(Palette::TEXT_MUTED))
+                        .child("No voice events yet"),
+                )
+            } else {
+                d.children(recent.into_iter().map(|line| {
+                    div()
+                        .min_w_0()
+                        .text_size(z(11.))
+                        .line_height(z(14.))
+                        .text_color(c(Palette::TEXT_MUTED))
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(line)
+                }))
+            }
+        })
+        .into_any_element()
+}
+
 pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl IntoElement {
     let ch = app.voice_channel().and_then(|v| app.channel(v));
     let guild = ch
@@ -847,6 +1133,43 @@ pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl Into
     let enlarge = app.enlarge_targets(cx);
     let bx = panel_box(enlarge);
     let rtc_channel = app.voice_channel();
+    let call_timer_text: Option<SharedString> = if v.status == VoiceStatus::Connected {
+        let elapsed = CONNECTED_SINCE.with(|since| {
+            let mut slot = since.borrow_mut();
+            let start = *slot.get_or_insert_with(Instant::now);
+            start.elapsed().as_secs()
+        });
+        BOBOR_CALL_TIMER
+            .load(Ordering::Relaxed)
+            .then(|| format_call_duration(elapsed).into())
+    } else {
+        CONNECTED_SINCE.with(|since| *since.borrow_mut() = None);
+        None
+    };
+    let speaking_pill: Option<SharedString> = if BOBOR_SPEAKING_OVERLAY.load(Ordering::Relaxed) {
+        let mut speakers: Vec<String> = ch
+            .map(|c| app.call_members(c))
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|&uid| v.is_speaking(uid))
+            .map(|uid| app.user(uid).map(|u| u.display_name.to_string()).unwrap_or_else(|| uid.0.to_string()))
+            .collect();
+        if speakers.is_empty() && v.is_speaking(app.me().id) {
+            speakers.push(app.me().display_name.to_string());
+        }
+        if speakers.is_empty() {
+            None
+        } else {
+            Some(format!("{}: {}", phoenix_i18n::tr("Speaking", "Говорит"), speakers.join(", ")).into())
+        }
+    } else {
+        None
+    };
+    let eq_on = AETHER_EQUALIZER.load(Ordering::Relaxed);
+    let fake_deaf_on = AETHER_FAKE_DEAFEN.load(Ordering::Relaxed);
+    let voice_log_on = AETHER_VOICE_LOG.load(Ordering::Relaxed);
+    let connected = v.status == VoiceStatus::Connected;
     let entity = cx.entity();
     let states: Vec<AnyElement> = if app.local_prefs().flag(SHOW_VOICE_STATES, false) {
         ch.map(|c| c.voice_users.clone())
@@ -866,8 +1189,18 @@ pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl Into
             }
         })
         .flex_none()
-        .border_b_1()
-        .border_color(c(Palette::BORDER_MUTED))
+        .mx(z(6.))
+        .my(z(4.))
+        .rounded(z(14.))
+        .border_1()
+        .border_color(gpui::rgba(0xFFFFFF1A))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.22),
+            offset: gpui::point(z(0.), z(6.)),
+            blur_radius: z(18.),
+            spread_radius: z(0.),
+            inset: false,
+        }])
         .px(z(panel_pad()))
         .pt(z(bx.pad_top))
         .pb(z(bx.pad_bottom))
@@ -931,7 +1264,18 @@ pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl Into
                                         .flex()
                                         .items_center()
                                         .gap(z(4.))
-                                        .child(div().min_w_0().text_ellipsis().child(title)),
+                                        .child(div().min_w_0().text_ellipsis().child(title))
+                                        .when_some(call_timer_text, |d, timer| {
+                                            d.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(z(12.))
+                                                    .line_height(z(16.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(Palette::TEXT_MUTED))
+                                                    .child(timer),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -1033,6 +1377,46 @@ pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl Into
                         ),
                 ),
         )
+        .when_some(speaking_pill, |d, text| {
+            d.child(
+                div()
+                    .id("voice-speaking-overlay")
+                    .px(z(8.))
+                    .py(z(3.))
+                    .rounded_full()
+                    .bg(tk(idx::OPACITY_GREEN_12))
+                    .flex()
+                    .items_center()
+                    .gap(z(6.))
+                    .child(
+                        div()
+                            .size(z(6.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(tk(idx::GREEN_300)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(z(12.))
+                            .line_height(z(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tk(idx::GREEN_300))
+                            .text_ellipsis()
+                            .child(text),
+                    ),
+            )
+        })
+        .when(eq_on || fake_deaf_on, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(6.))
+                    .when(eq_on, |row| row.child(aether_equalizer(connected)))
+                    .when(fake_deaf_on, |row| row.child(aether_fake_deafen_button(cx))),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -1048,6 +1432,7 @@ pub fn voice_panel<H: VoicePanelHost>(app: &H, cx: &mut Context<H>) -> impl Into
                 ))
                 .child(app.soundboard_button(cx)),
         )
+        .when(voice_log_on, |d| d.child(aether_voice_log_strip(cx)))
         .when(!states.is_empty(), |d| {
             d.child(div().flex().flex_col().children(states))
         })
@@ -1064,8 +1449,9 @@ pub fn voice_user_row<H: VoicePanelHost>(app: &H, entity: &Entity<H>, user: Id) 
     let speaking = app.voice().is_speaking(user) && !local_muted;
     let mut f = flags(user);
     if me && app.voice().status != VoiceStatus::Idle {
-        f.self_mute = app.vc().mic_muted;
-        f.self_deaf = app.vc().deafened;
+        let fake_deaf = phoenix_voice::audio::fake_deafen();
+        f.self_mute = app.vc().mic_muted || fake_deaf;
+        f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let state = tk(idx::CHANNELS_DEFAULT);
     let red = tk(idx::ICON_FEEDBACK_CRITICAL);
@@ -1266,7 +1652,8 @@ pub fn user_menu_items<H: VoicePanelHost>(
         return items;
     }
     let ua = prefs().lock().user(user);
-    let vol = ua.volume;
+    let max_vol = if BOBOR_VOICE_BOOST_400.load(Ordering::Relaxed) { 400. } else { 200. };
+    let vol = ua.volume.min(max_vol as u32);
     items.push(MenuItem::Custom(
         div()
             .px(z(8.))
@@ -1283,11 +1670,11 @@ pub fn user_menu_items<H: VoicePanelHost>(
             )
             .child(slider(
                 "user-volume",
-                vol as f32 / 200.,
+                (vol as f32 / max_vol).clamp(0., 1.),
                 format!("{vol}%").into(),
                 None,
                 Rc::new(move |_, f, done, _| {
-                    let v = (f * 200.).round() as u32;
+                    let v = (f * max_vol).round() as u32;
                     update(move |p| p.users.entry(user.0).or_default().volume = v, done);
                 }),
                 cx,
@@ -1341,7 +1728,7 @@ pub fn user_menu_items<H: VoicePanelHost>(
     if let Some(channel) = app.voice_channel()
         && app
             .channel(channel)
-            .is_some_and(|ch| ch.voice_users.contains(&user))
+            .is_some_and(|ch| app.call_members(ch).contains(&user))
     {
         if app.voice().e2ee && app.voice().privacy_code.is_some() {
             let entity = cx.entity();
@@ -1696,6 +2083,7 @@ pub fn overlays<H: VoicePanelHost>(
     if app.voice_channel().is_none() {
         USER_MENU.with(|m| m.set(None));
         POPOUT.with(|p| p.set(None));
+        CONNECTED_SINCE.with(|since| *since.borrow_mut() = None);
         return out;
     }
     if let Some(tab) = POPOUT.with(Cell::get) {
@@ -1770,5 +2158,12 @@ mod tests {
             assert_eq!(NoiseMode::effective(&p), expected);
             assert!(p == before);
         }
+    }
+
+    #[test]
+    fn call_duration_formats_mm_ss_and_hh_mm_ss() {
+        assert_eq!(format_call_duration(0), "00:00");
+        assert_eq!(format_call_duration(65), "01:05");
+        assert_eq!(format_call_duration(3661), "01:01:01");
     }
 }

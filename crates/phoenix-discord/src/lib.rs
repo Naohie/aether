@@ -137,6 +137,7 @@ struct Session {
     adapter: Arc<Mutex<Adapter>>,
     selected_channel: Mutex<Option<api::Snowflake>>,
     pending_acks: Mutex<HashSet<u64>>,
+    call_synced: Mutex<HashSet<u64>>,
     subs: subscriptions::Subscriptions,
     last_typing: Mutex<Option<(u64, Instant)>>,
     notify: Mutex<Arc<phoenix_backend::types::notify_prefs::NotifyPrefs>>,
@@ -423,6 +424,7 @@ fn start_session(
         adapter,
         selected_channel: Mutex::new(None),
         pending_acks: Mutex::new(HashSet::new()),
+        call_synced: Mutex::new(HashSet::new()),
         subs: Default::default(),
         last_typing: Mutex::new(None),
         notify: Mutex::new(Arc::new(phoenix_backend::types::notify_prefs::NotifyPrefs::from_ready_with_defaults(
@@ -581,6 +583,7 @@ async fn pump(inner: Arc<Inner>, s: Arc<Session>, mut rx: UnboundedReceiver<Gate
             _ => {}
         }
         if let GatewayEvent::Ready(r) = &ev {
+            s.call_synced.lock().clear();
             s.science.on_ready(r);
             *s.presence.lock() = self_presence::Local::from_base64(r.user_settings_proto.as_deref());
             self_presence::send(&s);
@@ -690,6 +693,7 @@ fn ack_target_message(last_read: Option<u64>, scheduled: api::Snowflake) -> Opti
 }
 
 pub static NO_ACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SILENT_TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn acks_off(no_acks: bool, agent: bool) -> bool {
     no_acks || agent
@@ -1299,6 +1303,11 @@ impl Backend for DiscordBackend {
                 } else {
                     s.subs.guild(&s.gateway, g);
                 }
+            } else if c.as_ref().is_some_and(|c| c.guild_id.is_none()) && s.call_synced.lock().insert(ch.0) {
+                let _ = s.gateway.send(phoenix_api::gateway::GatewayCommand::Raw {
+                    op: 13,
+                    d: serde_json::json!({ "channel_id": ch.0.to_string() }),
+                });
             }
             let shown = s.adapter.lock().show_list(&s.cache, ch);
             shown.into_iter().for_each(|e| inner.emit(e));
@@ -1423,6 +1432,9 @@ impl Backend for DiscordBackend {
     }
 
     fn trigger_typing(&self, channel: Id) -> BoxFuture<()> {
+        if SILENT_TYPING.load(std::sync::atomic::Ordering::Relaxed) {
+            return Box::pin(async { Ok(()) });
+        }
         self.with_session(move |_, s| async move {
             {
                 let mut last = s.last_typing.lock();
@@ -1693,6 +1705,15 @@ impl Backend for DiscordBackend {
 
     fn join_voice(&self, channel: Option<Id>) -> BoxFuture<()> {
         self.with_session(move |inner, s| async move {
+            if let Some(cid) = channel
+                && s.cache.channel(sf(cid)).is_some_and(|c| c.guild_id.is_none())
+                && s.call_synced.lock().insert(cid.0)
+            {
+                let _ = s.gateway.send(phoenix_api::gateway::GatewayCommand::Raw {
+                    op: 13,
+                    d: serde_json::json!({ "channel_id": cid.0.to_string() }),
+                });
+            }
             let emit: phoenix_backend::hooks::Emit = Arc::new(move |e| inner.emit(e));
             match phoenix_backend::hooks::voice() {
                 Some(v) => v.join(&emit, &s.gateway, &s.cache, channel.map(|c| c.0)).map_err(err),

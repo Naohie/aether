@@ -74,6 +74,43 @@ fn log(name: &str, volume: f32, looped: bool) {
     tests::PLAYED.with(|p| p.borrow_mut().push(name.to_owned()));
 }
 
+fn custom_sounds() -> &'static Mutex<std::collections::BTreeMap<String, String>> {
+    static CUSTOM: OnceLock<Mutex<std::collections::BTreeMap<String, String>>> = OnceLock::new();
+    CUSTOM.get_or_init(Default::default)
+}
+
+pub fn set_custom_sounds(map: std::collections::BTreeMap<String, String>) {
+    if let Ok(mut guard) = custom_sounds().lock() {
+        *guard = map;
+    }
+    if let Ok(mut cache) = memory().lock() {
+        cache.clear();
+    }
+}
+
+fn custom_sound_key(name: &str) -> Option<&'static str> {
+    if name == "call_ringing" || name == "call_calling" || name.ends_with("_call_ringing") || name.ends_with("_call_calling") {
+        Some("ring")
+    } else if name == "user_join" || name.ends_with("_user_join") {
+        Some("voice_join")
+    } else if name == "user_leave" || name.ends_with("_user_leave") {
+        Some("voice_leave")
+    } else if name == "message1" || name == "message2" || name == "message3" || name.ends_with("_message1") {
+        Some("message")
+    } else {
+        None
+    }
+}
+
+fn custom_sound_path(name: &str) -> Option<String> {
+    let guard = custom_sounds().lock().ok()?;
+    if let Some(p) = guard.get(name).filter(|s| !s.trim().is_empty()) {
+        return Some(p.trim().to_owned());
+    }
+    let key = custom_sound_key(name)?;
+    guard.get(key).filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned())
+}
+
 fn memory() -> &'static Mutex<HashMap<String, Arc<Pcm>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<Pcm>>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -83,7 +120,12 @@ fn pcm(name: &str) -> Option<Arc<Pcm>> {
     if let Some(p) = memory().lock().ok()?.get(name) {
         return Some(p.clone());
     }
-    let p = Arc::new(assets::decode(&assets::load(name)?)?);
+    let decoded = custom_sound_path(name)
+        .filter(|path| std::path::Path::new(path).is_file())
+        .and_then(|path| std::fs::read(&path).ok())
+        .and_then(|bytes| assets::decode(&bytes))
+        .or_else(|| assets::load(name).and_then(|b| assets::decode(&b)))?;
+    let p = Arc::new(decoded);
     memory().lock().ok()?.insert(name.to_owned(), p.clone());
     Some(p)
 }

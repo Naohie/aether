@@ -18,6 +18,12 @@ pub use phoenix_nav_ui::sidebar_list::{build_rows, refresh_rows, render, thread_
 
 pub use phoenix_nav_ui::channel_row_parts::{channel_row_parts, is_rules_channel};
 
+static SHOW_HIDDEN_CHANNELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_show_hidden_channels(on: bool) {
+    SHOW_HIDDEN_CHANNELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl phoenix_nav_ui::channel_row_parts::ChannelRowHost for PhoenixApp {
     fn typing_cutout(&self, content: AnyElement, size: f32) -> AnyElement {
         crate::ui::typing_cutout(content, size, crate::model::Presence::Online).into_any_element()
@@ -116,7 +122,7 @@ impl phoenix_nav_ui::channel_row_parts::ChannelRowHost for PhoenixApp {
 
 pub fn self_audio_controls(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> impl IntoElement {
     use crate::ui::voice_panel::{Audio, audio_button, panel_button, panel_glyph};
-    let muted = app.vc.mic_muted || app.vc.deafened;
+    let muted = app.vc.mic_muted || app.vc.deafened || phoenix_voice::audio::fake_deafen();
     div()
         .flex()
         .flex_none()
@@ -224,7 +230,7 @@ impl phoenix_nav_ui::sidebar_view::SidebarHost for PhoenixApp {
 
 impl phoenix_nav_ui::sidebar_list::SidebarListHost for PhoenixApp {
     fn channel_visible(&self, guild: Id, channel: Id) -> bool {
-        crate::ui::view_as::visible(self, guild, channel)
+        SHOW_HIDDEN_CHANNELS.load(std::sync::atomic::Ordering::Relaxed) || crate::ui::view_as::visible(self, guild, channel)
     }
 
     fn view_as_active(guild: Id) -> bool {

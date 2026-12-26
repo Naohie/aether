@@ -283,6 +283,184 @@ impl Drop for DeviceReader {
     }
 }
 
+#[cfg(windows)]
+struct CaptureTimer;
+
+#[cfg(windows)]
+impl CaptureTimer {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        // SAFETY: Requests 1ms timer resolution for frame pacing; paired with timeEndPeriod(1) in Drop.
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CaptureTimer {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_direct_monitor<F>(
+    monitor_id: u32,
+    initial: CaptureParams,
+    screen: bool,
+    stop: &Arc<AtomicBool>,
+    reconfig: &Arc<Mutex<Option<CaptureParams>>>,
+    preview: &Preview,
+    keyframe: &Arc<AtomicBool>,
+    on_frame: &mut F,
+    ready_tx: &mut Option<std::sync::mpsc::Sender<Result<()>>>,
+) -> bool
+where
+    F: FnMut(EncodedVideo),
+{
+    let Some(output_idx) = super::desktop::Capture::monitor_output_index(monitor_id) else {
+        return false;
+    };
+    let native_size = super::desktop::Capture::open(super::desktop::Target::Monitor(monitor_id))
+        .ok()
+        .and_then(|c| c.size());
+    let mut current = initial;
+    let cfg = VideoEncoderConfig::new(Codec::H264, current.width, current.height, current.fps, current.bitrate, screen);
+    let Ok(mut direct) = super::ffmpeg::FfmpegDirectH264::spawn(output_idx, &cfg, native_size) else {
+        return false;
+    };
+    if let Some(tx) = ready_tx.take() {
+        let _ = tx.send(Ok(()));
+    }
+    let preview_stop = Arc::new(AtomicBool::new(false));
+    let (ps, pp) = (preview_stop.clone(), preview.clone());
+    let preview_thread = std::thread::Builder::new()
+        .name("phoenix-screen-preview".into())
+        .spawn(move || {
+            let Ok(source) = super::desktop::Capture::open(super::desktop::Target::Monitor(monitor_id)) else {
+                return;
+            };
+            while !ps.load(Ordering::Relaxed) {
+                let tick = Instant::now();
+                if let Some(frame) = source.preview_frame(640, 360)
+                    && let Ok(mut slot) = pp.lock()
+                {
+                    *slot = Some(frame);
+                }
+                let elapsed = tick.elapsed();
+                let wait = Duration::from_millis(100);
+                if elapsed < wait {
+                    std::thread::sleep(wait - elapsed);
+                }
+            }
+        })
+        .ok();
+
+    let mut emitted = 0u64;
+    let mut retried_x264 = false;
+    let mut last_restart = Instant::now();
+    let mut keyframe_since: Option<Instant> = None;
+    let trace = std::env::var_os("PHOENIX_VOICE_TRACE").is_some();
+    let mut meter = (Instant::now(), 0u32, 0u32);
+    let mut fallback_to_legacy = false;
+
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(target) = reconfig.lock().ok().and_then(|mut slot| slot.take())
+            && target != current
+        {
+            let new_cfg = VideoEncoderConfig::new(Codec::H264, target.width, target.height, target.fps, target.bitrate, screen);
+            match super::ffmpeg::FfmpegDirectH264::spawn(output_idx, &new_cfg, native_size) {
+                Ok(new_direct) => {
+                    direct = new_direct;
+                    current = target;
+                    emitted = 0;
+                    retried_x264 = false;
+                    last_restart = Instant::now();
+                    keyframe_since = None;
+                }
+                Err(e) => tracing::warn!(error = %e, "ddagrab: reconfigure failed"),
+            }
+        }
+        if keyframe.load(Ordering::Relaxed) {
+            let since = *keyframe_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(500) && last_restart.elapsed() >= Duration::from_secs(2) {
+                let restart_cfg = VideoEncoderConfig::new(Codec::H264, current.width, current.height, current.fps, current.bitrate, screen);
+                if let Ok(new_direct) = super::ffmpeg::FfmpegDirectH264::spawn(output_idx, &restart_cfg, native_size) {
+                    direct = new_direct;
+                    keyframe.store(false, Ordering::Relaxed);
+                    keyframe_since = None;
+                    last_restart = Instant::now();
+                    continue;
+                }
+                last_restart = Instant::now();
+            }
+        } else {
+            keyframe_since = None;
+        }
+        match direct.recv_timeout(Duration::from_millis(50)) {
+            Ok(au) => {
+                let is_key = crate::rtp::h264::is_keyframe(&au);
+                if is_key {
+                    keyframe.store(false, Ordering::Relaxed);
+                    keyframe_since = None;
+                }
+                emitted += 1;
+                meter.1 += 1;
+                meter.2 = meter.2.max(u32::from(is_key));
+                on_frame(EncodedVideo { codec: Codec::H264, keyframe: is_key, data: au, pts_us: super::clock_us() });
+                if trace && meter.0.elapsed() >= Duration::from_secs(5) {
+                    let secs = meter.0.elapsed().as_secs_f64();
+                    eprintln!(
+                        "video-send(ddagrab): {}x{} target {} fps, sent {:.1} fps, nvenc {}, keyframe {}",
+                        current.width,
+                        current.height,
+                        current.fps,
+                        f64::from(meter.1) / secs,
+                        direct.using_nvenc(),
+                        meter.2 == 1
+                    );
+                    meter = (Instant::now(), 0, 0);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if emitted == 0 {
+                    if direct.using_nvenc() && !retried_x264 {
+                        super::ffmpeg::mark_nvenc_failed();
+                        tracing::warn!("ddagrab h264_nvenc exited before emitting frames, retrying with libx264");
+                        let retry_cfg = VideoEncoderConfig::new(Codec::H264, current.width, current.height, current.fps, current.bitrate, screen);
+                        if let Ok(new_direct) = super::ffmpeg::FfmpegDirectH264::spawn_with_encoder(output_idx, &retry_cfg, native_size, false) {
+                            direct = new_direct;
+                            retried_x264 = true;
+                            continue;
+                        }
+                    }
+                    tracing::warn!("ddagrab exited before emitting frames, falling back to legacy desktop capture");
+                    fallback_to_legacy = true;
+                }
+                break;
+            }
+        }
+    }
+
+    preview_stop.store(true, Ordering::Relaxed);
+    if let Some(t) = preview_thread {
+        let _ = t.join();
+    }
+    !fallback_to_legacy
+}
+
 impl Camera {
     pub fn start(
         input: Input,
@@ -303,10 +481,11 @@ impl Camera {
         screen: bool,
         on_frame: impl FnMut(EncodedVideo) + Send + 'static,
     ) -> Result<Self> {
-        Self::start_with_factory(
+        Self::start_impl(
             input,
             CaptureParams { width, height, fps, bitrate },
             screen,
+            true,
             |cfg| Ok(Box::new(FfmpegH264::spawn(cfg)?)),
             on_frame,
         )
@@ -316,6 +495,20 @@ impl Camera {
         input: Input,
         params: CaptureParams,
         screen: bool,
+        factory: F,
+        on_frame: impl FnMut(EncodedVideo) + Send + 'static,
+    ) -> Result<Self>
+    where
+        F: Fn(&VideoEncoderConfig) -> Result<Box<dyn VideoEncoder>> + Send + 'static,
+    {
+        Self::start_impl(input, params, screen, false, factory, on_frame)
+    }
+
+    fn start_impl<F>(
+        input: Input,
+        params: CaptureParams,
+        screen: bool,
+        allow_direct_ddagrab: bool,
         factory: F,
         mut on_frame: impl FnMut(EncodedVideo) + Send + 'static,
     ) -> Result<Self>
@@ -330,8 +523,18 @@ impl Camera {
         let keyframe = Arc::new(AtomicBool::new(false));
         let reconfig: Arc<Mutex<Option<CaptureParams>>> = Arc::new(Mutex::new(None));
         let preview: Preview = Arc::new(Mutex::new(None));
+        #[cfg(windows)]
+        let use_direct = allow_direct_ddagrab
+            && screen
+            && matches!(input, Input::Selected(super::desktop::Target::Monitor(_)))
+            && super::ffmpeg::ddagrab_available();
+        #[cfg(not(windows))]
+        let use_direct = {
+            let _ = allow_direct_ddagrab;
+            false
+        };
         let cfg = VideoEncoderConfig::new(Codec::H264, width, height, fps, bitrate, screen);
-        let mut enc = factory(&cfg)?;
+        let initial_enc = if use_direct { None } else { Some(factory(&cfg)?) };
         #[cfg(windows)]
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let needs_reader = input.reads_device();
@@ -341,6 +544,32 @@ impl Camera {
             .name("phoenix-camera".into())
             .spawn(move || {
                 #[cfg(windows)]
+                let _timer = CaptureTimer::acquire();
+                #[cfg(windows)]
+                let mut ready_tx = Some(ready_tx);
+                #[cfg(windows)]
+                if use_direct
+                    && let Input::Selected(super::desktop::Target::Monitor(monitor_id)) = input
+                    && run_direct_monitor(monitor_id, params, screen, &s2, &r2, &p2, &k2, &mut on_frame, &mut ready_tx)
+                {
+                    return;
+                }
+                let mut enc = match initial_enc {
+                    Some(enc) => enc,
+                    None => match factory(&cfg) {
+                        Ok(enc) => enc,
+                        Err(error) => {
+                            #[cfg(windows)]
+                            if let Some(tx) = ready_tx.take() {
+                                let _ = tx.send(Err(error));
+                            }
+                            #[cfg(not(windows))]
+                            let _ = error;
+                            return;
+                        }
+                    },
+                };
+                #[cfg(windows)]
                 let selected = {
                     let source = match &input {
                         Input::Selected(id) => super::desktop::Capture::open(*id).map(Some),
@@ -348,11 +577,15 @@ impl Camera {
                     };
                     match source {
                         Ok(handle) => {
-                            let _ = ready_tx.send(Ok(()));
+                            if let Some(tx) = ready_tx.take() {
+                                let _ = tx.send(Ok(()));
+                            }
                             handle
                         }
                         Err(error) => {
-                            let _ = ready_tx.send(Err(error));
+                            if let Some(tx) = ready_tx.take() {
+                                let _ = tx.send(Err(error));
+                            }
                             return;
                         }
                     }

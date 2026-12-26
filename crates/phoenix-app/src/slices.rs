@@ -41,7 +41,7 @@ impl Slices for PhoenixApp {
     }
 
     fn channel(&self, id: Id) -> Option<&Channel> {
-        self.channels.get(&id)
+        self.channels.get(&id).or_else(|| self.nav.find_thread(id))
     }
 
     fn compose(&self) -> &ComposeState {

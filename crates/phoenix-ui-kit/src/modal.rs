@@ -71,14 +71,14 @@ pub fn confirm_labeled(m: Confirm, cancel_label: SharedString, on_close: Action)
     let card = div()
         .relative()
         .w(z(if has_body { 480. } else { 400. }))
-        .rounded(z(12.))
+        .rounded(z(18.))
         .bg(c(tok(idx::BACKGROUND_SURFACE_HIGH)))
         .border_1()
-        .border_color(c(tok(idx::BORDER_SUBTLE)))
+        .border_color(gpui::rgba(0xFFFFFF1C))
         .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 0., 0.24),
-            offset: gpui::point(z(0.), z(12.)),
-            blur_radius: z(24.),
+            color: gpui::hsla(0., 0., 0., 0.36),
+            offset: gpui::point(z(0.), z(16.)),
+            blur_radius: z(36.),
             spread_radius: z(0.),
             inset: false,
         }])

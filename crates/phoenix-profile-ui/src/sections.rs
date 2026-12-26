@@ -15,13 +15,100 @@ pub trait SectionsHost: AppHost + phoenix_host::SharedHost {
     fn open_wishlist_menu(add: bool, pos: Point<Pixels>, window: &mut Window);
 }
 
+static SHOW_ACCOUNT_DATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_show_account_dates(on: bool) {
+    SHOW_ACCOUNT_DATES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn show_account_dates() -> bool {
+    SHOW_ACCOUNT_DATES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn snowflake_created_unix(id: u64) -> i64 {
+    ((id >> 22) + 1_420_070_400_000) as i64 / 1000
+}
+
+pub fn format_created_date(id: u64) -> String {
+    chrono::DateTime::from_timestamp(snowflake_created_unix(id), 0)
+        .map(|d| d.format("%d.%m.%Y").to_string())
+        .unwrap_or_default()
+}
+
 pub fn format_date(ts: i64) -> SharedString {
     chrono::DateTime::from_timestamp(ts, 0).map(|d| phoenix_i18n::medium_date(d.with_timezone(&chrono::Local).date_naive())).unwrap_or_default().into()
 }
 
+pub fn aether_user_meta_section(uid: Id) -> Option<Div> {
+    let tag = phoenix_chat_ui::bobor::user_tag(uid);
+    let history = phoenix_chat_ui::bobor::user_history(uid);
+    if tag.is_none() && history.is_empty() {
+        return None;
+    }
+    let mut box_div = div().flex().flex_col().gap(z(6.));
+    if let Some((label, rgb)) = tag {
+        let fg = c(rgb);
+        let mut bg = fg;
+        bg.a = 0.18;
+        let mut border = fg;
+        border.a = 0.45;
+        box_div = box_div.child(
+            div().flex().items_center().gap(z(6.)).child(
+                div()
+                    .px(z(6.))
+                    .py(z(2.))
+                    .rounded(z(4.))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(z(11.))
+                    .line_height(z(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child(label),
+            ),
+        );
+    }
+    if !history.is_empty() {
+        let mut names: Vec<String> = Vec::new();
+        for (name, _) in history {
+            if !names.iter().any(|n| n == &name) {
+                names.push(name);
+            }
+            if names.len() >= 6 {
+                break;
+            }
+        }
+        if !names.is_empty() {
+            box_div = box_div.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(z(3.))
+                    .child(section_heading(SharedString::from(phoenix_i18n::tr("Nickname History (Local)", "История ников (локально)"))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(z(2.))
+                            .children(names.into_iter().map(|n| {
+                                div()
+                                    .text_size(z(12.))
+                                    .line_height(z(16.))
+                                    .text_color(c(tok(idx::TEXT_MUTED)))
+                                    .truncate()
+                                    .child(n)
+                            })),
+                    ),
+            );
+        }
+    }
+    Some(box_div)
+}
+
 pub fn member_since_row<H: SectionsHost>(app: &H, p: &Profile, guild: Option<Id>) -> Div {
     use phoenix_ui_kit::tooltip::Tipped as _;
-    div()
+    let row = div()
         .flex()
         .items_center()
         .gap(z(8.))
@@ -48,11 +135,29 @@ pub fn member_since_row<H: SectionsHost>(app: &H, p: &Profile, guild: Option<Id>
             });
             d.child(div().size(z(4.)).rounded_full().bg(c(tok(idx::TEXT_DEFAULT))))
                 .child(div().flex().items_center().gap(z(4.)).children(gicon).child(format_date(j)))
-        })
+        });
+    match aether_user_meta_section(p.user) {
+        Some(meta) => div().flex().flex_col().gap(z(8.)).child(row).child(meta),
+        None => row,
+    }
 }
 
 pub fn member_since_section<H: SectionsHost>(app: &H, p: &Profile, guild: Option<Id>) -> Div {
-    div().flex().flex_col().gap(z(8.)).child(section_heading(phoenix_i18n::t!("profile.member_since")).node("heading", || "profile-heading-member-since".into())).child(member_since_row(app, p, guild))
+    div()
+        .flex()
+        .flex_col()
+        .gap(z(8.))
+        .child(section_heading(phoenix_i18n::t!("profile.member_since")).node("heading", || "profile-heading-member-since".into()))
+        .child(member_since_row(app, p, guild))
+        .when(show_account_dates(), |d| {
+            d.child(
+                div()
+                    .text_size(z(12.))
+                    .line_height(z(16.))
+                    .text_color(c(tok(idx::TEXT_MUTED)))
+                    .child(format!("{}: {}", phoenix_i18n::tr("Created", "Создан"), format_created_date(p.user.0))),
+            )
+        })
 }
 
 pub fn connections_section<H: SectionsHost>(list: &[Connection]) -> Option<Div> {
@@ -211,4 +316,23 @@ pub fn mutual_row<H: SectionsHost>(
                     )
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_created_date, snowflake_created_unix};
+
+    #[test]
+    fn snowflake_epoch_formats_as_2015_01_01() {
+        assert_eq!(snowflake_created_unix(0), 1_420_070_400);
+        assert_eq!(format_created_date(0), "01.01.2015");
+    }
+
+    #[test]
+    fn snowflake_nonzero_formats_utc_date() {
+        // 86_400_000 ms after Discord epoch = 02.01.2015 UTC
+        let id = 86_400_000u64 << 22;
+        assert_eq!(snowflake_created_unix(id), 1_420_070_400 + 86_400);
+        assert_eq!(format_created_date(id), "02.01.2015");
+    }
 }

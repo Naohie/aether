@@ -272,6 +272,29 @@ pub fn render(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> Option<AnyEleme
     if with_modal(|m| matches!(m, Some(Modal::SpamRequests))) && friend_requests::other_requests(&app.nav.relationships).is_empty() {
         close_modal();
     }
+    enum Stateless {
+        CameraPreview,
+        AddAccount,
+        SpamRequests,
+        Update,
+        BurstUpsell,
+    }
+    if let Some(kind) = with_modal(|m| match m.as_ref()? {
+        Modal::CameraPreview => Some(Stateless::CameraPreview),
+        Modal::AddAccount => Some(Stateless::AddAccount),
+        Modal::SpamRequests => Some(Stateless::SpamRequests),
+        Modal::Update => Some(Stateless::Update),
+        Modal::BurstUpsell => Some(Stateless::BurstUpsell),
+        _ => None,
+    }) {
+        return match kind {
+            Stateless::CameraPreview => Some(crate::ui::camera_preview::render(app, cx)),
+            Stateless::AddAccount => None,
+            Stateless::SpamRequests => Some(friend_requests::render_spam(app, cx)),
+            Stateless::Update => Some(update::render(cx)),
+            Stateless::BurstUpsell => Some(burst_upsell::render(cx)),
+        };
+    }
     with_modal(|m| {
         Some(match m.as_ref()? {
             Modal::Form(f) => phoenix_modals_ui::form::render(f, cx),
@@ -279,7 +302,11 @@ pub fn render(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> Option<AnyEleme
             Modal::Forward(f) => forward::render(app, f, cx),
             Modal::Reactions(r) => reactions::render(app, r, cx),
             Modal::Report(r) => report::render(app, r, cx),
-            Modal::CameraPreview => crate::ui::camera_preview::render(app, cx),
+            Modal::CameraPreview
+            | Modal::AddAccount
+            | Modal::SpamRequests
+            | Modal::Update
+            | Modal::BurstUpsell => return None,
             Modal::DeviceSuggest(s) => crate::ui::device_suggest::render(s, cx),
             Modal::ServerSettings(s) => server_settings::render(app, s.as_ref(), cx),
             Modal::CreateChannel(s) => create_channel::render(app, s, cx),
@@ -298,14 +325,10 @@ pub fn render(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> Option<AnyEleme
             Modal::Nickname(s) => nickname::render(s, cx),
             Modal::CreateEvent(s) => create_event::render(app, s, cx),
             Modal::FavThreads(s) => crate::ui::favorites::render_thread_settings(s, cx),
-            Modal::AddAccount => return None,
             Modal::Ignore(u) => ignore::render(app, *u, cx),
             Modal::GdmCleanup(s) => gdm_cleanup::render(app, s, cx),
             Modal::CustomStatus(s) => custom_status::render(app, s, cx),
-            Modal::SpamRequests => friend_requests::render_spam(app, cx),
-            Modal::Update => update::render(cx),
             Modal::ShopPurchase(s) => phoenix_shop_ui::buy::render(app, s, cx),
-            Modal::BurstUpsell => burst_upsell::render(cx),
             Modal::VoiceStatus(s) => voice_status::render(s, cx),
             Modal::VoicePick(p) => voice_pick::render_pick(app, p, cx),
             Modal::VoiceSwitch(s) => voice_pick::render_switch(app, s, cx),

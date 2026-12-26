@@ -27,7 +27,7 @@ pub enum BlockedRow {
     Expanded(Option<AnyElement>),
 }
 
-pub trait ChatViewHost: ChatHeaderHost + ComponentsHost + InviteHost + AppHost<Chat = ChatState> {
+pub trait ChatViewHost: ChatHeaderHost + ComponentsHost + InviteHost + crate::message_ext::MessageExtHost + AppHost<Chat = ChatState> {
     fn mv_suppress_embeds(&mut self, channel: Id, id: Id, shift: bool, cx: &mut Context<Self>);
     fn mv_messages(&self, ch: Id) -> Option<&ChannelMessages>;
     fn mv_blocked_row(&self, entity: &Entity<Self>, entry: &ChannelMessages, i: usize) -> BlockedRow;
@@ -157,6 +157,9 @@ pub fn message<H: ChatViewHost>(
     let compact = app.synced().compact;
     let editing = app.chat().edit.as_ref().is_some_and(|e| e.id == id);
     let replying = app.compose().replying_to == Some(id);
+    let deleted = crate::bobor::is_deleted(id);
+    let edit_hist = crate::bobor::edit_history(id);
+    let translation = crate::bobor::translation_of(id);
     let reply_pings_me = msg.reply_mentions_author
         && msg.reply_to.and_then(|rid| entry.index_of(rid)).is_some_and(|p| entry.msgs[p].author == app.me().id);
     let mentioned = r.mentions_me || msg.mention_everyone || reply_pings_me || (msg.author != app.me().id && msg.mention_users.contains(&app.me().id));
@@ -184,6 +187,9 @@ pub fn message<H: ChatViewHost>(
     };
     if compact && !matches!(r.blocks.first(), Some(RBlock::Text(_))) {
         content = content.push(div().flex_none().h(fz(22.)));
+    }
+    if deleted && !compact && !r.group_start {
+        content = content.push(div().flex().items_center().mb(z(2.)).child(deleted_badge().ml_0()));
     }
     let show_embed = |e: &&phoenix_model::Embed| {
         let sy = app.synced();
@@ -216,6 +222,12 @@ pub fn message<H: ChatViewHost>(
     let edited_after_embeds = msg.edited && last_text.is_none();
     if msg.edited && !edited_after_embeds && !last_text.is_some_and(|l| l + 1 == n_blocks) {
         content = content.push(edited_marker(edited_at));
+    }
+    if !edit_hist.is_empty() {
+        content = content.push(edit_history_block(&edit_hist));
+    }
+    if let Some(tr) = translation {
+        content = content.push(translation_bar(id, tr));
     }
     let has_media = !msg.attachments.is_empty() || !msg.embeds.is_empty();
     if has_media {
@@ -467,9 +479,42 @@ pub fn message<H: ChatViewHost>(
                 }
             }
         })
+        .when(crate::bobor::double_click_enabled() && !editing && !crate::pending::is_local(msg), |d| {
+            let can_edit_own = msg.author == app.me().id && crate::message_ext::MessageExtHost::can_edit(app, msg);
+            let can_reply = crate::panels::type_rules(crate::panels::wire_type(msg)).reply;
+            if !can_edit_own && !can_reply {
+                return d;
+            }
+            let e = entity.clone();
+            d.on_click(move |ev: &ClickEvent, w, cx| {
+                if ev.click_count() == 2
+                    && !ev.modifiers().alt
+                    && !ev.modifiers().control
+                    && !ev.modifiers().platform
+                    && !ev.modifiers().shift
+                {
+                    if can_edit_own {
+                        e.update(cx, |a, cx| AppHost::start_edit(a, id, w, cx));
+                    } else if can_reply {
+                        e.update(cx, |a, cx| crate::message_ext::MessageExtHost::start_reply(a, id, w, cx));
+                    }
+                }
+            })
+        })
         .relative()
         .pr(z(space::xl()))
         .map(|d| {
+            let selected = editing || app.chat().menu.is_some_and(|m| m.msg == id) || H::mv_focused() == Some(id);
+            if deleted {
+                let bg = gpui::hsla(335. / 360., 0.65, 0.50, if selected { 0.16 } else { 0.10 });
+                let hover = gpui::hsla(335. / 360., 0.65, 0.50, 0.16);
+                let bar = gpui::hsla(335. / 360., 0.72, 0.56, 0.85);
+                return d
+                    .bg(bg)
+                    .hover(move |s| s.bg(hover))
+                    .child(div().absolute().left_0().top_0().bottom_0().w(z(2.)).bg(bar))
+                    .when(app.chat().flash == Some(id), |d| d.child(flash_overlay(id)));
+            }
             let ephemeral = msg.flags & phoenix_model::FLAG_EPHEMERAL != 0;
             let (bg, hover, bar) = if ephemeral {
                 (idx::BRAND_05A, idx::BRAND_10A, Some(idx::BRAND_500))
@@ -480,7 +525,6 @@ pub fn message<H: ChatViewHost>(
             } else {
                 (usize::MAX, idx::MESSAGE_BACKGROUND_HOVER, None)
             };
-            let selected = editing || app.chat().menu.is_some_and(|m| m.msg == id) || H::mv_focused() == Some(id);
             let d = match (bar, selected) {
                 (_, true) => d.bg(tk(hover)),
                 (Some(_), false) => d.bg(tk(bg)),
@@ -541,6 +585,7 @@ pub fn message<H: ChatViewHost>(
                         )
                     })
                     .children(author_name)
+                    .when_some(crate::bobor::user_tag(msg.author), |d, (label, rgb)| d.child(local_user_tag_pill(label, rgb)))
                     .when_some(author.and_then(|u| u.tag.clone()), |d, tg| {
                         d.child(H::mv_tag_chip(server_tag_chip(&tg, false), ("msg-tag-c", id.0), author.and_then(|u| u.tag_guild), &tg, entity.clone()))
                     })
@@ -549,6 +594,7 @@ pub fn message<H: ChatViewHost>(
                     .when(is_bot, |d| d.child(H::mv_bot_tag(author)))
                     .when(app.mv_is_op(msg.channel, msg.author), |d| d.child(H::mv_op_tag()))
                     .when(silent, |d| d.child(silent_badge(id)))
+                    .when(deleted, |d| d.child(deleted_badge()))
                     .child(compact_header_probe(id)),
             )
             .child(content)
@@ -603,6 +649,7 @@ pub fn message<H: ChatViewHost>(
                         .items_center()
                         .min_h(fz(22.))
                         .children(author_name)
+                        .when_some(crate::bobor::user_tag(msg.author), |d, (label, rgb)| d.child(local_user_tag_pill(label, rgb)))
                         .when_some(author.and_then(|u| u.tag.clone()), |d, tg| {
                             d.child(H::mv_tag_chip(server_tag_chip(&tg, false), ("msg-tag", id.0), author.and_then(|u| u.tag_guild), &tg, entity.clone()))
                         })
@@ -632,7 +679,8 @@ pub fn message<H: ChatViewHost>(
                                     tk(idx::CHAT_TEXT_MUTED),
                                 )),
                         )
-                        .when(silent, |d| d.child(silent_badge(id))),
+                        .when(silent, |d| d.child(silent_badge(id)))
+                        .when(deleted, |d| d.child(deleted_badge())),
                 )
             })
             .when(!r.group_start, |d| {
@@ -788,4 +836,146 @@ fn suppress_wrap<H: ChatViewHost>(entity: &Entity<H>, channel: Id, id: Id, index
                 .child(gpui::svg().path(phoenix_theme::icons::path("close")).size(z(16.)).text_color(c(Palette::INTERACTIVE))),
         )
         .into_any_element()
+}
+
+fn local_user_tag_pill(label: String, rgb: u32) -> Div {
+    let fg = c(rgb);
+    let mut bg = fg;
+    bg.a = 0.18;
+    let mut border = fg;
+    border.a = 0.45;
+    div()
+        .flex_none()
+        .ml(z(5.))
+        .px(z(5.))
+        .py(z(1.))
+        .rounded(z(4.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(z(10.))
+        .line_height(z(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(label)
+}
+
+fn deleted_badge() -> Div {
+    div()
+        .flex_none()
+        .ml(z(6.))
+        .px(z(5.))
+        .py(z(1.))
+        .rounded(z(4.))
+        .bg(gpui::hsla(335. / 360., 0.65, 0.50, 0.22))
+        .border_1()
+        .border_color(gpui::hsla(335. / 360., 0.70, 0.58, 0.45))
+        .text_size(z(10.))
+        .line_height(z(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(gpui::hsla(335. / 360., 0.85, 0.76, 1.0))
+        .child(phoenix_i18n::tr("[deleted]", "[удалено]"))
+}
+
+fn edit_history_block(edits: &[SharedString]) -> Div {
+    let mut box_div = div()
+        .mt(z(4.))
+        .pl(z(8.))
+        .border_l(z(2.))
+        .border_color(tk(idx::BORDER_SUBTLE))
+        .flex()
+        .flex_col()
+        .gap(z(2.));
+    for old in edits {
+        box_div = box_div.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(z(6.))
+                .text_size(fz(13.))
+                .line_height(fz(18.))
+                .text_color(tk(idx::TEXT_MUTED))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(z(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui::hsla(275. / 360., 0.65, 0.72, 0.9))
+                        .child(phoenix_i18n::tr("[before edit]", "[до правки]")),
+                )
+                .child(div().min_w_0().child(old.clone())),
+        );
+    }
+    box_div
+}
+
+fn translation_bar(id: Id, state: crate::bobor::TranslationState) -> Div {
+    let (label, body_text, is_err) = match state {
+        crate::bobor::TranslationState::Loading => (phoenix_i18n::tr("Translation", "Перевод"), SharedString::from(phoenix_i18n::tr("Translating...", "Перевод...")), false),
+        crate::bobor::TranslationState::Ready(t) => (phoenix_i18n::tr("Translation", "Перевод"), SharedString::from(t), false),
+        crate::bobor::TranslationState::Failed(e) => (phoenix_i18n::tr("Translation Error", "Ошибка перевода"), SharedString::from(e), true),
+    };
+    let accent = if is_err {
+        gpui::hsla(350. / 360., 0.75, 0.60, 0.90)
+    } else {
+        gpui::hsla(272. / 360., 0.78, 0.68, 0.95)
+    };
+    let bg = if is_err {
+        gpui::hsla(350. / 360., 0.60, 0.45, 0.12)
+    } else {
+        gpui::hsla(272. / 360., 0.65, 0.55, 0.12)
+    };
+    div()
+        .mt(z(4.))
+        .px(z(8.))
+        .py(z(5.))
+        .rounded(z(6.))
+        .bg(bg)
+        .border_l(z(2.))
+        .border_color(accent)
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(z(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(z(2.))
+                .child(
+                    div()
+                        .text_size(z(10.))
+                        .line_height(z(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accent)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(fz(14.))
+                        .line_height(fz(19.))
+                        .text_color(tk(idx::TEXT_DEFAULT))
+                        .child(body_text),
+                ),
+        )
+        .child(
+            div()
+                .id(("bobor-tr-close", id.0))
+                .flex_none()
+                .px(z(4.))
+                .rounded(z(4.))
+                .cursor_pointer()
+                .text_size(z(13.))
+                .line_height(z(16.))
+                .text_color(tk(idx::TEXT_MUTED))
+                .hover(|s| s.text_color(tk(idx::TEXT_DEFAULT)).bg(tk(idx::BACKGROUND_MOD_SUBTLE)))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    crate::bobor::dismiss_translation(id);
+                    cx.refresh_windows();
+                })
+                .child("×"),
+        )
 }

@@ -133,6 +133,10 @@ pub fn locale() -> &'static str {
     languages::LANGUAGES[current().load(Ordering::Relaxed)].code
 }
 
+pub fn tr(en: &'static str, ru: &'static str) -> &'static str {
+    if locale() == "ru" { ru } else { en }
+}
+
 pub fn is_rtl() -> bool {
     intl::data(locale()).rtl
 }

@@ -369,6 +369,26 @@ impl ChatActionsHost for PhoenixApp {
     fn ca_open_channel_chat(&mut self, ch: Id, cx: &mut Context<Self>) {
         self.open_channel_chat(ch, cx);
     }
+    fn ca_prepare_jump(&mut self, ch: Id) {
+        self.parity.inbox.open = false;
+        if !self.channels.contains_key(&ch)
+            && let Some(t) = self.nav.find_thread(ch).cloned()
+        {
+            self.channels.insert(ch, t);
+        }
+    }
+    fn ca_fetch_jump_channel(&mut self, ch: Id, cx: &mut Context<Self>) {
+        self.parity_request(crate::commands::ParityRequest::FetchThread { id: ch }, cx, move |a, r, cx| {
+            if let Ok(crate::commands::ParityReply::Thread(chan)) = r {
+                a.channels.entry(ch).or_insert(chan);
+                if a.chat.pending_jump.is_some_and(|(c, _)| c == ch) {
+                    a.select_channel(ch, cx);
+                    ChatActionsHost::resume_pending_jump(a, ch, cx);
+                }
+                cx.notify();
+            }
+        });
+    }
     fn ca_jump_around(&mut self, channel: Id, id: Id, cx: &mut Context<Self>) {
         self.jump_around(channel, id, cx);
     }

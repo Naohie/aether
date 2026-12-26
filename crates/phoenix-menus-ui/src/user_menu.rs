@@ -10,6 +10,12 @@ const MANAGE_ROLES: u64 = 1 << 28;
 const MANAGE_NICKNAMES: u64 = 1 << 27;
 const ROLE_DEFAULT: u32 = 0x99AAB5;
 
+static QUICK_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_quick_copy(on: bool) {
+    QUICK_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UserRelation {
     pub friend: bool,
@@ -225,6 +231,77 @@ pub fn render<H: UserMenuHost>(app: &H, cx: &mut Context<H>) -> Option<AnyElemen
         moderation.splice(at..at, voice.mods);
     }
     items.extend(moderation);
+    if QUICK_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        items.push(MenuItem::Separator);
+        if let Some(user) = app.user(u) {
+            let name = if !user.display_name.is_empty() {
+                user.display_name.to_string()
+            } else {
+                user.name.to_string()
+            };
+            items.push(MenuItem::action(SharedString::from(phoenix_i18n::tr("Copy Username", "Копировать имя")), None, move |_, _, cx: &mut App| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()))
+            }));
+            if let phoenix_model::ImageRef::Url(avatar_url) = &user.avatar {
+                let url = avatar_url.to_string();
+                items.push(MenuItem::action(SharedString::from(phoenix_i18n::tr("Copy Avatar Link", "Копировать ссылку на аватар")), None, move |_, _, cx: &mut App| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))
+                }));
+            }
+        }
+        if !app.synced().developer_mode {
+            items.push(copy_id(u));
+        }
+    }
+    let save_avatar_item = app.user(u).and_then(|user| {
+        if let phoenix_model::ImageRef::Url(avatar_url) = &user.avatar {
+            let url = avatar_url.to_string();
+            let base = if !user.name.is_empty() { user.name.as_ref() } else { user.display_name.as_ref() };
+            let ext = if url.split(['?', '#']).next().unwrap_or("").ends_with(".gif") {
+                "gif"
+            } else if url.split(['?', '#']).next().unwrap_or("").ends_with(".webp") {
+                "webp"
+            } else {
+                "png"
+            };
+            let suggested = format!("{base}_avatar.{ext}");
+            Some(MenuItem::action(
+                SharedString::from(phoenix_i18n::tr("Save Avatar", "Сохранить аватар")),
+                Some(phoenix_theme::icons::path("download")),
+                move |_, _, _| {
+                    phoenix_chat_ui::bobor::download_media_to_downloads(url.clone(), suggested.clone());
+                },
+            ))
+        } else {
+            None
+        }
+    });
+    let show_tags = phoenix_chat_ui::bobor::user_tags_enabled();
+    if save_avatar_item.is_some() || show_tags {
+        items.push(MenuItem::Separator);
+        if let Some(save_item) = save_avatar_item {
+            items.push(save_item);
+        }
+        if show_tags {
+            let tag_items = vec![
+                MenuItem::action(SharedString::from(phoenix_i18n::tr("Tag: VIP", "Тег: VIP")), None, move |_, _, cx: &mut App| {
+                    phoenix_chat_ui::bobor::set_user_tag(u, Some(("VIP".to_owned(), 0xF5A623)));
+                    cx.refresh_windows();
+                })
+                .with_dot(0xF5A623),
+                MenuItem::action(SharedString::from(phoenix_i18n::tr("Tag: Friend", "Тег: Друг")), None, move |_, _, cx: &mut App| {
+                    phoenix_chat_ui::bobor::set_user_tag(u, Some((phoenix_i18n::tr("Friend", "Друг").to_owned(), 0x57F287)));
+                    cx.refresh_windows();
+                })
+                .with_dot(0x57F287),
+                MenuItem::action(SharedString::from(phoenix_i18n::tr("Remove Tag", "Убрать тег")), None, move |_, _, cx: &mut App| {
+                    phoenix_chat_ui::bobor::set_user_tag(u, None);
+                    cx.refresh_windows();
+                }),
+            ];
+            items.push(MenuItem::submenu(SharedString::from(phoenix_i18n::tr("Local Tag", "Локальный тег")), tag_items));
+        }
+    }
     if app.synced().developer_mode {
         items.push(MenuItem::Separator);
         items.push(copy_id(u));

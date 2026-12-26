@@ -64,15 +64,26 @@ pub struct Perks {
     pub guild_tier: u8,
 }
 
+static UNLOCK_QUALITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn unlock_quality() -> bool {
+    UNLOCK_QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_unlock_quality(on: bool) {
+    UNLOCK_QUALITY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn allowed(perks: Perks, resolution: u32, fps: u32, documents: bool) -> bool {
     TABLE.iter().any(|&(r, f, need)| {
         r == resolution
             && f == fps
-            && match need {
-                Need::None => !(r == 0 && f == 5) || documents,
-                Need::High => perks.nitro,
-                Need::Mid(tier) => perks.nitro || perks.guild_tier >= tier,
-            }
+            && (unlock_quality()
+                || match need {
+                    Need::None => !(r == 0 && f == 5) || documents,
+                    Need::High => perks.nitro,
+                    Need::Mid(tier) => perks.nitro || perks.guild_tier >= tier,
+                })
     })
 }
 
@@ -114,10 +125,24 @@ pub fn frame_size(resolution: u32, source: Option<(u32, u32)>) -> (u32, u32) {
     (w & !1, h & !1)
 }
 
-pub const BITRATE_HIGH: u32 = 9_000_000;
+pub const BITRATE_HIGH: u32 = 6_000_000;
 pub const BITRATE_DEFAULT: u32 = 3_500_000;
 
+static CUSTOM_BITRATE_MBPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_custom_bitrate_mbps(mbps: u32) {
+    CUSTOM_BITRATE_MBPS.store(mbps, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn custom_bitrate_mbps() -> u32 {
+    CUSTOM_BITRATE_MBPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn bitrate(resolution: u32, fps: u32) -> u32 {
+    let custom = custom_bitrate_mbps();
+    if custom > 0 {
+        return custom.saturating_mul(1_000_000);
+    }
     if (resolution == 0 && fps >= 10) || resolution > 720 || fps > 30 { BITRATE_HIGH } else { BITRATE_DEFAULT }
 }
 
@@ -227,9 +252,26 @@ mod tests {
         assert_eq!(bitrate(720, 30), 3_500_000);
         assert_eq!(bitrate(480, 15), 3_500_000);
         assert_eq!(bitrate(0, 5), 3_500_000);
-        assert_eq!(bitrate(0, 15), 9_000_000);
-        assert_eq!(bitrate(720, 60), 9_000_000);
-        assert_eq!(bitrate(1080, 30), 9_000_000);
-        assert_eq!(bitrate(1440, 60), 9_000_000);
+        assert_eq!(bitrate(0, 15), 6_000_000);
+        assert_eq!(bitrate(720, 60), 6_000_000);
+        assert_eq!(bitrate(1080, 30), 6_000_000);
+        assert_eq!(bitrate(1440, 60), 6_000_000);
+    }
+
+    #[test]
+    fn custom_bitrate_override() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_custom_bitrate_mbps(0);
+            }
+        }
+        let _guard = Reset;
+        set_custom_bitrate_mbps(8);
+        assert_eq!(custom_bitrate_mbps(), 8);
+        assert_eq!(bitrate(720, 30), 8_000_000);
+        assert_eq!(bitrate(1440, 60), 8_000_000);
+        set_custom_bitrate_mbps(0);
+        assert_eq!(bitrate(720, 30), BITRATE_DEFAULT);
     }
 }

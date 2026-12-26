@@ -3,6 +3,8 @@ pub mod dsp;
 pub mod mixer;
 #[cfg(feature = "audio")]
 pub mod device;
+#[cfg(all(windows, feature = "audio"))]
+pub mod process_loopback;
 #[cfg(feature = "audio")]
 pub mod pulse;
 #[cfg(feature = "audio")]
@@ -33,6 +35,49 @@ fn load_f32(a: &AtomicU32) -> f32 {
 
 fn store_f32(a: &AtomicU32, v: f32) {
     a.store(v.to_bits(), Ordering::Relaxed);
+}
+
+static LOW_LATENCY_MODE: AtomicBool = AtomicBool::new(false);
+static FAKE_DEAFEN: AtomicBool = AtomicBool::new(false);
+static LIVE_INPUT_LEVEL: AtomicU32 = AtomicU32::new(0);
+static LIVE_OUTPUT_LEVEL: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_low_latency_mode(on: bool) {
+    LOW_LATENCY_MODE.store(on, Ordering::Relaxed);
+}
+
+pub fn low_latency_mode() -> bool {
+    LOW_LATENCY_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_fake_deafen(on: bool) {
+    FAKE_DEAFEN.store(on, Ordering::Relaxed);
+}
+
+pub fn fake_deafen() -> bool {
+    FAKE_DEAFEN.load(Ordering::Relaxed)
+}
+
+pub fn live_audio_levels() -> (f32, f32) {
+    (load_f32(&LIVE_INPUT_LEVEL), load_f32(&LIVE_OUTPUT_LEVEL))
+}
+
+#[cfg(feature = "audio")]
+fn db_to_unit(db: f32) -> f32 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+#[cfg(feature = "audio")]
+pub(crate) fn set_live_input_level_db(db: f32) {
+    store_f32(&LIVE_INPUT_LEVEL, db_to_unit(db));
+}
+
+#[cfg(feature = "audio")]
+pub(crate) fn set_live_output_level_db(db: f32) {
+    store_f32(&LIVE_OUTPUT_LEVEL, db_to_unit(db));
 }
 
 pub const PRIORITY_SPEAKER_DUCKING: f32 = 0.1;
@@ -148,13 +193,13 @@ impl AudioControl {
         lock(&self.user_volume).get(&user).copied().unwrap_or(1.0)
     }
     pub fn set_user_volume(&self, user: u64, v: f32) {
-        lock(&self.user_volume).insert(user, v.clamp(0.0, 2.0));
+        lock(&self.user_volume).insert(user, v.clamp(0.0, 4.0));
     }
     pub fn stream_volume(&self, owner: u64) -> f32 {
         lock(&self.stream_volume).get(&owner).copied().unwrap_or(STREAM_DEFAULT_VOLUME)
     }
     pub fn set_stream_volume(&self, owner: u64, v: f32) {
-        lock(&self.stream_volume).insert(owner, v.clamp(0.0, 2.0));
+        lock(&self.stream_volume).insert(owner, v.clamp(0.0, 4.0));
     }
     pub fn stream_muted(&self, owner: u64) -> bool {
         lock(&self.stream_muted).contains(&owner)
@@ -293,5 +338,18 @@ mod tests {
         c.set_priority_speaker(3, true);
         c.clear_priority_speakers();
         assert_eq!(c.priority_gain(2), 1.0);
+    }
+
+    #[test]
+    fn user_and_stream_volume_allow_400_percent_boost() {
+        let c = AudioControl::default();
+        c.set_user_volume(1, 3.5);
+        assert_eq!(c.user_volume(1), 3.5);
+        c.set_user_volume(1, 5.0);
+        assert_eq!(c.user_volume(1), 4.0);
+        c.set_stream_volume(2, 3.25);
+        assert_eq!(c.stream_volume(2), 3.25);
+        c.set_stream_volume(2, 6.0);
+        assert_eq!(c.stream_volume(2), 4.0);
     }
 }

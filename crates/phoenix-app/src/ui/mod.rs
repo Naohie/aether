@@ -50,6 +50,7 @@ pub mod home;
 pub mod locale_inputs;
 pub mod invite;
 pub mod image_viewer;
+pub mod live_wallpaper;
 pub mod login;
 pub mod login_appeal;
 pub mod login_gate;

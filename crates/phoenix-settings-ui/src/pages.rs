@@ -393,6 +393,10 @@ impl<H: PagesHost> Pages<H> {
         B::Custom("sp.dv.mcp", mcp_row::<H>),
     ];
 
+    pub const AETHER: &'static [B<H>] = &[
+        B::Custom("aether.main", crate::appearance::aether_page::<H>),
+    ];
+
     pub const PROFILES: &'static [B<H>] = &[B::Custom("sp.pf.main", |app, _| crate::view::profiles(app).into_any_element())];
 
     const NONE: &'static [B<H>] = &[];
@@ -403,6 +407,7 @@ impl<H: PagesHost> Pages<H> {
             Page::PrivacySafety => crate::privacy_notifications::Pages::<H>::PRIVACY,
             Page::Notifications => crate::privacy_notifications::Pages::<H>::NOTIFICATIONS,
             Page::Appearance => Self::APPEARANCE,
+            Page::Aether => Self::AETHER,
             Page::Accessibility => Self::A11Y,
             Page::System | Page::Keybinds => Self::SYSTEM,
             Page::Language => Self::LANGUAGE,
@@ -484,6 +489,7 @@ fn extra_search(p: Page) -> &'static [&'static str] {
 fn theme_row<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     let theme = phoenix_theme::active();
     let gradient = client_source(app.prefs()).is_some();
+    let aether_active = app.prefs().local.bobor.theme_preset != phoenix_backend::types::local_prefs::BoborThemePreset::Classic;
     div()
         .flex()
         .flex_col()
@@ -498,7 +504,8 @@ fn theme_row<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
                 .flex()
                 .gap(z(8.))
                 .children(AppTheme::ALL.map(|t| {
-                    crate::view::theme_card(t, t == theme && !gradient).on_click(cx.listener(move |a, _, _, cx| pick_theme(a, t, cx)))
+                    crate::view::theme_card(t, t == theme && !gradient && !aether_active)
+                        .on_click(cx.listener(move |a, _, _, cx| pick_theme(a, t, cx)))
                 }))
                 .child(
                     div()
@@ -515,8 +522,11 @@ fn theme_row<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
                         .cursor_pointer()
                         .on_click(cx.listener(|a, _, _, cx| {
                             update_local(a, |p| {
+                                p.bobor.theme_preset = phoenix_backend::types::local_prefs::BoborThemePreset::Classic;
                                 p.ui.insert("theme-sync".into(), 1);
-                            }, cx)
+                            }, cx);
+                            let snapshot = a.prefs().local.clone();
+                            crate::appearance::notify_bobor_change(&snapshot);
                         }))
                         .node("swatch", || "theme-swatch-sync".into())
                         .child(gpui::svg().path(phoenix_theme::icons::path("refresh")).size(z(24.)).text_color(c(tok(idx::INTERACTIVE_TEXT_DEFAULT)))),
@@ -526,16 +536,19 @@ fn theme_row<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
 }
 
 fn pick_theme<H: PagesHost>(app: &mut H, t: AppTheme, cx: &mut Context<H>) {
-    if client_source(app.prefs()).is_some() {
-        update_local(app, |p| {
+    let had_client_theme = client_source(app.prefs()).is_some();
+    let had_sync = app.prefs().local.flag("theme-sync", false);
+    update_local(app, |p| {
+        p.bobor.theme_preset = phoenix_backend::types::local_prefs::BoborThemePreset::Classic;
+        if had_client_theme {
             p.ui.insert(LOCAL_CLIENT_THEME.into(), 0);
-        }, cx);
-    }
-    if app.prefs().local.flag("theme-sync", false) {
-        update_local(app, |p| {
+        }
+        if had_sync {
             p.ui.insert("theme-sync".into(), 0);
-        }, cx);
-    }
+        }
+    }, cx);
+    let snapshot = app.prefs().local.clone();
+    crate::appearance::notify_bobor_change(&snapshot);
     if app.prefs().local.flag("theme-devices", true) {
         app.save_settings(SettingsPatch::Theme(t), cx);
     } else {
@@ -591,7 +604,7 @@ fn updates_section<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     row.into_any_element()
 }
 
-pub const MCP_DOC_URL: &str = "https://github.com/RoxasYTB/project-phoenix/blob/main/docs/MCP.md";
+pub const MCP_DOC_URL: &str = "https://github.com/Naohie/aether/blob/main/docs/MCP.md";
 
 fn mcp_row<H: PagesHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     let style = gpui::HighlightStyle { color: Some(c(tok(idx::TEXT_LINK))), ..Default::default() };

@@ -265,9 +265,30 @@ pub fn message_menu<H: crate::favorites::ReactionPickerHost>(app: &H, m: MenuSta
         items.push(item(t!("tb.configure"), Some(phoenix_theme::icons::path("help")), closing(&e, move |a, cx| a.menu_configure(g, cx))));
     }
     items.push(item(t!("msg.copy_link"), ic(ChatIcon::Link), act(&e, move |a, cx| a.copy_message_link(ch, id, cx))));
+    if crate::bobor::quick_media_download_enabled()
+        && let Some((media_url, suggested)) = msg.and_then(first_downloadable_media)
+    {
+        items.push(item(
+            SharedString::from(phoenix_i18n::tr("Download Media (Aether)", "Скачать медиа (Aether)")),
+            Some(phoenix_theme::icons::path("download")),
+            closing(&e, move |_, _| {
+                crate::bobor::download_media_to_downloads(media_url.clone(), suggested.clone());
+            }),
+        ));
+    }
     if has_text {
         let label = if H::menu_speaking(ch, id) { t!("tts.stop") } else { t!("msg.speak") };
         items.push(item(label, Some(phoenix_theme::icons::path("menu/speak")), closing(&e, move |a, cx| a.menu_toggle_speak(ch, id, cx))));
+        if crate::bobor::translator_enabled() {
+            let text_to_translate = msg.map(|m| m.content.to_string()).unwrap_or_default();
+            items.push(item(
+                SharedString::from(phoenix_i18n::tr("Translate", "Перевести")),
+                Some(phoenix_theme::icons::path("search")),
+                closing(&e, move |_, cx| {
+                    crate::bobor::request_translate(id, text_to_translate.clone(), cx);
+                }),
+            ));
+        }
     }
     if own && H::menu_poll_open(id) {
         items.push(item(t!("msg.end_poll"), Some(phoenix_theme::icons::path("menu/clock-x")), closing(&e, move |a, cx| a.menu_end_poll(ch, id, cx))));
@@ -303,6 +324,50 @@ pub fn message_menu<H: crate::favorites::ReactionPickerHost>(app: &H, m: MenuSta
     if !own && rules.report {
         items.push(danger(t!("msg.report"), Some(phoenix_theme::icons::path("flag")), act(&e, move |a, cx| a.report_message(ch, id, cx))));
     }
+    if crate::bobor::quick_copy_enabled() && !app.synced().developer_mode {
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::action(
+            SharedString::from(phoenix_i18n::tr("Copy ID", "Копировать ID")),
+            Some(ChatIcon::IdBadge.path()),
+            move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.0.to_string()));
+            },
+        ));
+    }
     items.extend(app.menu_tail_items(id, voice_file, cx));
     context_menu::render(m.pos, items, dismiss(&e))
+}
+
+fn is_media_url(url: &str) -> bool {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    let Some((_, ext)) = base.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "mp4" | "webm" | "mov"
+    )
+}
+
+fn first_downloadable_media(msg: &Message) -> Option<(String, String)> {
+    if let Some(a) = msg.attachments.first() {
+        let url = if !a.original.is_empty() { a.original.to_string() } else { a.url.to_string() };
+        if !url.is_empty() {
+            return Some((url, a.filename.to_string()));
+        }
+    }
+    for e in &msg.embeds {
+        for media in e.video.iter().chain(&e.image).chain(&e.images).chain(&e.thumbnail) {
+            if media.url.starts_with("http://") || media.url.starts_with("https://") {
+                return Some((media.url.to_string(), String::new()));
+            }
+        }
+    }
+    for token in msg.content.split_whitespace() {
+        let clean = token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '"' | '\'' | ',' | '.'));
+        if (clean.starts_with("http://") || clean.starts_with("https://")) && is_media_url(clean) {
+            return Some((clean.to_owned(), String::new()));
+        }
+    }
+    None
 }

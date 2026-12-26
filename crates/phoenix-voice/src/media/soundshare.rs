@@ -1,4 +1,6 @@
+#[cfg(not(windows))]
 use std::io::Read;
+#[cfg(not(windows))]
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +18,8 @@ use crate::{Error, Result};
 pub enum Source {
     Tone,
     Monitor,
+    #[cfg(windows)]
+    Process(u32),
 }
 
 pub const BITRATE: i32 = 128_000;
@@ -25,8 +29,10 @@ pub struct Soundshare {
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(not(windows))]
 struct Parec(Child);
 
+#[cfg(not(windows))]
 impl Drop for Parec {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -46,18 +52,11 @@ pub fn tone_frame(n: u64) -> Vec<i16> {
 
 impl Soundshare {
     pub fn start(source: Source, out: UnboundedSender<AudioOut>) -> Result<Self> {
-        let mut enc = OpusEncoder::new(true, BITRATE)?;
+        let mut enc = OpusEncoder::new_audio(true, BITRATE)?;
         let feed = match source {
-            Source::Monitor => match Command::new("parec")
-                .args(["--device=@DEFAULT_MONITOR@", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(child) => Feed::Parec(Parec(child)),
-                Err(e) => loopback_or(e)?,
-            },
+            Source::Monitor => monitor_feed()?,
+            #[cfg(windows)]
+            Source::Process(pid) => process_feed(pid)?,
             Source::Tone => Feed::Tone,
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -65,10 +64,21 @@ impl Soundshare {
         let thread = std::thread::Builder::new()
             .name("phoenix-soundshare".into())
             .spawn(move || {
+                let mut silent_frames = 0u32;
                 let mut send = |pcm: &[i16]| {
-                    let frame = if pcm.iter().all(|s| s.unsigned_abs() < 8) {
-                        AudioOut::End
+                    let is_silent = pcm.iter().all(|s| s.unsigned_abs() < 8);
+                    let frame = if is_silent {
+                        silent_frames = silent_frames.saturating_add(1);
+                        if silent_frames >= 15 {
+                            AudioOut::End
+                        } else {
+                            match enc.encode(pcm) {
+                                Ok(f) => AudioOut::Frame(f),
+                                Err(_) => return true,
+                            }
+                        }
                     } else {
+                        silent_frames = 0;
                         match enc.encode(pcm) {
                             Ok(f) => AudioOut::Frame(f),
                             Err(_) => return true,
@@ -77,6 +87,7 @@ impl Soundshare {
                     out.send(frame).is_ok()
                 };
                 match feed {
+                    #[cfg(not(windows))]
                     Feed::Parec(mut parec) => {
                         let Some(mut stdout) = parec.0.stdout.take() else { return };
                         let mut buf = vec![0u8; FRAME_SAMPLES * 4];
@@ -109,7 +120,7 @@ impl Soundshare {
                         }
                     }
                     #[cfg(feature = "audio")]
-                    Feed::Loopback => loopback_loop(&s2, &mut send),
+                    Feed::Loopback(pid) => loopback_loop(pid, &s2, &mut send),
                 }
             })
             .map_err(Error::Io)?;
@@ -118,30 +129,117 @@ impl Soundshare {
 }
 
 enum Feed {
+    #[cfg(not(windows))]
     Parec(Parec),
     Tone,
     #[cfg(feature = "audio")]
-    Loopback,
+    Loopback(Option<u32>),
 }
 
-#[cfg(feature = "audio")]
+#[cfg(windows)]
+fn monitor_feed() -> Result<Feed> {
+    #[cfg(feature = "audio")]
+    {
+        Ok(Feed::Loopback(None))
+    }
+    #[cfg(not(feature = "audio"))]
+    {
+        Err(Error::Encoder("wasapi loopback requires audio feature".into()))
+    }
+}
+
+#[cfg(windows)]
+fn process_feed(pid: u32) -> Result<Feed> {
+    #[cfg(feature = "audio")]
+    {
+        Ok(Feed::Loopback(Some(pid)))
+    }
+    #[cfg(not(feature = "audio"))]
+    {
+        let _ = pid;
+        Err(Error::Encoder("wasapi process loopback requires audio feature".into()))
+    }
+}
+
+#[cfg(not(windows))]
+fn monitor_feed() -> Result<Feed> {
+    match Command::new("parec")
+        .args(["--device=@DEFAULT_MONITOR@", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=20"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => Ok(Feed::Parec(Parec(child))),
+        Err(e) => loopback_or(e),
+    }
+}
+
+#[cfg(all(not(windows), feature = "audio"))]
 fn loopback_or(_: std::io::Error) -> Result<Feed> {
-    Ok(Feed::Loopback)
+    Ok(Feed::Loopback(None))
 }
 
-#[cfg(not(feature = "audio"))]
+#[cfg(all(not(windows), not(feature = "audio")))]
 fn loopback_or(e: std::io::Error) -> Result<Feed> {
     Err(Error::Encoder(format!("parec: {e}")))
 }
 
 #[cfg(feature = "audio")]
-fn loopback_loop(stop: &AtomicBool, send: &mut dyn FnMut(&[i16]) -> bool) {
+fn loopback_loop(pid: Option<u32>, stop: &AtomicBool, send: &mut dyn FnMut(&[i16]) -> bool) {
     use crate::audio::dsp::{Resampler, to_i16};
+    #[cfg(windows)]
+    {
+        use crate::audio::process_loopback::{LoopbackFilter, run as run_process_loopback};
+        let filter = match pid {
+            Some(p) if p > 0 => LoopbackFilter::IncludePid(p),
+            _ => LoopbackFilter::ExcludeSelf,
+        };
+        let mut retries = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            let mut pending: Vec<f32> = Vec::new();
+            let mut emitted = false;
+            let res = run_process_loopback(filter, stop, &mut |chunk| {
+                emitted = true;
+                pending.extend_from_slice(chunk);
+                let mut sent = 0;
+                while pending.len() - sent >= FRAME_SAMPLES * 2 {
+                    if !send(&to_i16(&pending[sent..sent + FRAME_SAMPLES * 2])) {
+                        return false;
+                    }
+                    sent += FRAME_SAMPLES * 2;
+                }
+                pending.drain(..sent);
+                true
+            });
+            match res {
+                Ok(()) => {
+                    tracing::info!(?filter, emitted, "stream audio process loopback ended");
+                    return;
+                }
+                Err(e) => {
+                    if !stop.load(Ordering::Relaxed) && retries < 3 {
+                        retries += 1;
+                        tracing::warn!(?filter, retries, error = %e, "process loopback error, retrying");
+                        std::thread::sleep(Duration::from_millis(300));
+                        continue;
+                    }
+                    tracing::warn!(?filter, error = %e, "process loopback unavailable, falling back to device loopback");
+                    break;
+                }
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+    let _ = pid;
     let (tx, rx) = std::sync::mpsc::channel();
     let Some((stream, rate)) = crate::audio::device::open_loopback(tx) else {
         tracing::warn!("no output loopback for the stream sound");
         return;
     };
+    tracing::info!(rate, "stream audio loopback started");
     let mut rs = Resampler::new(rate, 48_000, 2);
     let mut pending: Vec<f32> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
@@ -179,5 +277,12 @@ mod tests {
         let f = super::tone_frame(3);
         assert_eq!(f.len(), super::FRAME_SAMPLES * 2);
         assert!(f.iter().any(|s| *s != 0));
+    }
+
+    #[cfg(all(windows, feature = "audio"))]
+    #[test]
+    fn windows_monitor_uses_wasapi_loopback_directly() {
+        assert!(matches!(super::monitor_feed(), Ok(super::Feed::Loopback(None))));
+        assert!(matches!(super::process_feed(1234), Ok(super::Feed::Loopback(Some(1234)))));
     }
 }

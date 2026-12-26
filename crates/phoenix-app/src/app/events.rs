@@ -7,6 +7,18 @@ thread_local! {
     static MEMBERS_BUILT: std::cell::Cell<Option<(Id, u64)>> = const { std::cell::Cell::new(None) };
 }
 
+fn user_avatar_url(u: &User) -> Option<&str> {
+    match &u.avatar {
+        ImageRef::Url(url) => Some(url.as_ref()),
+        ImageRef::Default(_) => None,
+    }
+}
+
+fn record_snapshot_for(u: &User) {
+    let name = if !u.display_name.is_empty() { u.display_name.as_ref() } else { u.name.as_ref() };
+    phoenix_chat_ui::bobor::record_user_snapshot(u.id, name, user_avatar_url(u));
+}
+
 impl PhoenixApp {
     fn unchanged_by(&self, ev: &AppEvent) -> bool {
         if NOTIFIED_AT.get() != Some(phoenix_backend::live_revision::get()) {
@@ -33,12 +45,24 @@ impl PhoenixApp {
         }
         match ev {
             AppEvent::Ready => {
+                record_snapshot_for(&self.me);
+                for u in self.users.values() {
+                    record_snapshot_for(u);
+                }
                 self.pull_server_collapse();
                 if cx.has_global::<crate::ui::pickers::Pickers>() {
                     crate::ui::pickers::load_frecency(self, cx);
                 }
             }
             AppEvent::MessageCreate(m) => {
+                if let Some(u) = self.users.get(&m.author) {
+                    let name = m
+                        .author_nick
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| if !u.display_name.is_empty() { u.display_name.as_ref() } else { u.name.as_ref() });
+                    phoenix_chat_ui::bobor::record_user_snapshot(u.id, name, user_avatar_url(u));
+                }
                 ui::call_toasts::on_message(self, &m, cx);
                 let pings = ev::pings_me(&m, self.me.id);
                 let mention = (m.author != self.me.id && self.sel.channel != Some(m.channel) && !self.nav.is_blocked(m.author)).then_some((m.channel, pings));
@@ -47,7 +71,20 @@ impl PhoenixApp {
                     self.announce_mention(channel);
                 }
             }
-            AppEvent::MessageUpdate(m) => self.replace_message(m, cx),
+            AppEvent::MessageUpdate(m) => {
+                if self.prefs.local.bobor.message_logger && phoenix_chat_ui::bobor::message_logger_enabled() {
+                    if let Some(old_text) = self
+                        .messages
+                        .get(&m.channel)
+                        .and_then(|e| e.index_of(m.id).map(|ix| e.msgs[ix].content.clone()))
+                    {
+                        if !old_text.is_empty() && old_text != m.content {
+                            phoenix_chat_ui::bobor::record_edit(m.id, old_text);
+                        }
+                    }
+                }
+                self.replace_message(m, cx);
+            }
             AppEvent::BurstReaction { channel, msg, emoji, emoji_id, colors } => {
                 if let Some(p) = ui::burst::palette(&colors, !crate::theme::is_light()) {
                     ui::burst::play(ui::burst::Play { channel, msg, token: &emoji, emoji_id, accent: p.accent, kind: ui::burst::Kind::External }, cx);
@@ -56,23 +93,32 @@ impl PhoenixApp {
             AppEvent::HistoryRefresh { channel, messages } => crate::history_ui::on_refresh(self, channel, messages, cx),
             AppEvent::MessageDelete { channel, id } => {
                 crate::tts::on_message_delete(channel, id);
-                self.parity.inbox.mentions.retain(|m| m.id != id);
-                if let Some(mut e) = self.messages.remove(&channel) {
-                    if let Some(ix) = e.index_of(id) {
-                        e.msgs.remove(ix);
-                        e.rendered.remove(ix);
-                        let selected = self.sel.channel == Some(channel);
-                        if selected {
-                            self.lists.message_list.splice(ix + 1..ix + 2, 0);
-                        }
-                        if ix < e.msgs.len() {
-                            e.rendered[ix] = self.render_msg(&e.msgs[ix], ix.checked_sub(1).map(|p| &e.msgs[p]));
+                if self.prefs.local.bobor.message_logger && phoenix_chat_ui::bobor::message_logger_enabled() {
+                    phoenix_chat_ui::bobor::record_delete(id);
+                    if self.sel.channel == Some(channel)
+                        && let Some(ix) = self.messages.get(&channel).and_then(|e| e.index_of(id))
+                    {
+                        ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                    }
+                } else {
+                    self.parity.inbox.mentions.retain(|m| m.id != id);
+                    if let Some(mut e) = self.messages.remove(&channel) {
+                        if let Some(ix) = e.index_of(id) {
+                            e.msgs.remove(ix);
+                            e.rendered.remove(ix);
+                            let selected = self.sel.channel == Some(channel);
                             if selected {
-                                ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                                self.lists.message_list.splice(ix + 1..ix + 2, 0);
+                            }
+                            if ix < e.msgs.len() {
+                                e.rendered[ix] = self.render_msg(&e.msgs[ix], ix.checked_sub(1).map(|p| &e.msgs[p]));
+                                if selected {
+                                    ui::chat::rows::refresh(&self.lists.message_list, ix + 1);
+                                }
                             }
                         }
+                        self.messages.insert(channel, e);
                     }
-                    self.messages.insert(channel, e);
                 }
             }
             AppEvent::TypingStart { channel, user, nick } => {
@@ -83,6 +129,9 @@ impl PhoenixApp {
                 }
             }
             AppEvent::PresenceUpdate { user, presence } => {
+                if let Some(u) = self.users.get(&user) {
+                    record_snapshot_for(u);
+                }
                 let mut changed = false;
                 if user == self.me.id && self.presence != presence {
                     self.presence = presence;
@@ -126,7 +175,42 @@ impl PhoenixApp {
                 }
             }
             AppEvent::VoiceStateUpdate { guild, channel, user, own } => {
+                let prev_ch = self
+                    .channels
+                    .values()
+                    .find(|c| c.voice_users.contains(&user))
+                    .map(|c| c.id);
                 self.apply_voice_state(guild, channel, user, own);
+                if prev_ch != channel {
+                    let who = self
+                        .users
+                        .get(&user)
+                        .map(|u| if !u.display_name.is_empty() { u.display_name.as_ref() } else { u.name.as_ref() })
+                        .unwrap_or_else(|| phoenix_i18n::tr("User", "Пользователь"));
+                    let ch_name = |id: Id| {
+                        self.channels
+                            .get(&id)
+                            .map(|c| c.name.as_ref())
+                            .unwrap_or_else(|| phoenix_i18n::tr("voice", "голос"))
+                    };
+                    let entry = match (prev_ch, channel) {
+                        (None, Some(new_c)) => if phoenix_i18n::locale() == "ru" {
+                            format!("{who} зашёл в {}", ch_name(new_c))
+                        } else {
+                            format!("{who} joined {}", ch_name(new_c))
+                        },
+                        (Some(old_c), None) => if phoenix_i18n::locale() == "ru" {
+                            format!("{who} вышел из {}", ch_name(old_c))
+                        } else {
+                            format!("{who} left {}", ch_name(old_c))
+                        },
+                        (Some(old_c), Some(new_c)) => format!("{who}: {} → {}", ch_name(old_c), ch_name(new_c)),
+                        (None, None) => String::new(),
+                    };
+                    if !entry.is_empty() {
+                        phoenix_voice_ui::panel_ui::record_voice_log(entry);
+                    }
+                }
                 if own && user == self.me.id {
                     self.maybe_play_entrance_sound(cx);
                 }
@@ -167,6 +251,48 @@ impl PhoenixApp {
                 }
             }
             AppEvent::Users(users) => {
+                for u in &users {
+                    record_snapshot_for(u);
+                }
+                if self.prefs.local.bobor.friend_notifier {
+                    let mut notice: Option<String> = None;
+                    for u in &users {
+                        if u.id == self.me.id {
+                            continue;
+                        }
+                        let is_friend = self
+                            .nav
+                            .relationship(u.id)
+                            .is_some_and(|r| r.kind == phoenix_backend::types::home::RelationshipKind::Friend);
+                        if !is_friend {
+                            continue;
+                        }
+                        if let Some(prev) = self.users.get(&u.id) {
+                            if prev.display_name != u.display_name && !prev.display_name.is_empty() && !u.display_name.is_empty() {
+                                notice = Some(if phoenix_i18n::locale() == "ru" {
+                                    format!("{} сменил(а) имя на {}", prev.display_name, u.display_name)
+                                } else {
+                                    format!("{} changed display name to {}", prev.display_name, u.display_name)
+                                });
+                            } else if prev.name != u.name && !prev.name.is_empty() && !u.name.is_empty() {
+                                notice = Some(if phoenix_i18n::locale() == "ru" {
+                                    format!("{} сменил(а) ник на @{}", prev.display_name, u.name)
+                                } else {
+                                    format!("{} changed username to @{}", prev.display_name, u.name)
+                                });
+                            } else if prev.avatar != u.avatar {
+                                notice = Some(if phoenix_i18n::locale() == "ru" {
+                                    format!("{} обновил(а) аватар", u.display_name)
+                                } else {
+                                    format!("{} updated their avatar", u.display_name)
+                                });
+                            }
+                        }
+                    }
+                    if let Some(msg) = notice {
+                        self.parity_toast(msg, cx);
+                    }
+                }
                 if users.iter().any(|u| self.users.get(&u.id) != Some(u)) {
                     USERS_GEN.set(USERS_GEN.get() + 1);
                 }
@@ -234,7 +360,29 @@ impl PhoenixApp {
                     self.rebuild_sidebar();
                 }
             }
-            AppEvent::Nav(e) => self.on_nav_event(e, cx),
+            AppEvent::Nav(e) => {
+                if self.prefs.local.bobor.friend_notifier
+                    && let phoenix_backend::types::home::NavEvent::RelationshipRemove(uid) = &e
+                    && self
+                        .nav
+                        .relationship(*uid)
+                        .is_some_and(|r| r.kind == phoenix_backend::types::home::RelationshipKind::Friend)
+                {
+                    let who = self
+                        .users
+                        .get(uid)
+                        .map(|u| {
+                            if !u.display_name.is_empty() {
+                                u.display_name.to_string()
+                            } else {
+                                u.name.to_string()
+                            }
+                        })
+                        .unwrap_or_else(|| format!("ID {}", uid.0));
+                    self.parity_toast(format!("{}: {who}", phoenix_i18n::tr("Friend removed", "Друг удалён")), cx);
+                }
+                self.on_nav_event(e, cx);
+            }
             AppEvent::SettingsChanged => ui::settings::on_ready(self, cx),
             AppEvent::FrecencyChanged => ui::pickers::reload_frecency(self, cx),
             AppEvent::SoundboardSounds { guild, sounds } => ui::pickers::soundboard::on_sounds(self, guild, sounds, cx),

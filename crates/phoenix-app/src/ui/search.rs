@@ -158,14 +158,29 @@ pub(crate) fn adopt_threads(app: &mut PhoenixApp, page: &SearchPage, cx: &mut Co
     for t in &page.threads {
         app.channels.entry(t.id).or_insert_with(|| t.clone());
     }
-    let mut missing: Vec<Id> = page.messages.iter().map(|m| m.channel).filter(|c| !app.channels.contains_key(c) && app.nav.find_thread(*c).is_none()).collect();
+    let mut missing = Vec::new();
+    for m in &page.messages {
+        let c = m.channel;
+        if app.channels.contains_key(&c) {
+            continue;
+        }
+        if let Some(t) = app.nav.find_thread(c).cloned() {
+            app.channels.insert(c, t);
+        } else {
+            missing.push(c);
+        }
+    }
     missing.sort_unstable();
     missing.dedup();
-    missing.truncate(5);
+    missing.truncate(25);
     for id in missing {
         app.parity_request(crate::commands::ParityRequest::FetchThread { id }, cx, move |a, r, cx| {
             if let Ok(crate::commands::ParityReply::Thread(ch)) = r {
                 a.channels.entry(id).or_insert(ch);
+                if a.chat.pending_jump.is_some_and(|(c, _)| c == id) {
+                    a.select_channel(id, cx);
+                    crate::ui::chat::state::ChatActionsHost::resume_pending_jump(a, id, cx);
+                }
                 cx.notify();
             }
         });

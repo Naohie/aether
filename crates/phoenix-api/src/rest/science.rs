@@ -16,6 +16,7 @@ pub const SCIENCE_TEST_HEADER: &str = "x-science-test";
 
 static RELEASED: AtomicBool = AtomicBool::new(false);
 static USAGE_STATISTICS: AtomicBool = AtomicBool::new(false);
+static ANTI_TELEMETRY: AtomicBool = AtomicBool::new(false);
 
 pub fn permitted(released: bool, usage_statistics: bool, agent: bool) -> bool {
     released && usage_statistics && !agent
@@ -33,7 +34,18 @@ pub fn usage_statistics() -> bool {
     USAGE_STATISTICS.load(Ordering::SeqCst)
 }
 
+pub fn set_anti_telemetry(on: bool) {
+    ANTI_TELEMETRY.store(on, Ordering::SeqCst);
+}
+
+pub fn anti_telemetry() -> bool {
+    ANTI_TELEMETRY.load(Ordering::SeqCst)
+}
+
 pub fn enabled() -> bool {
+    if ANTI_TELEMETRY.load(Ordering::SeqCst) {
+        return false;
+    }
     permitted(RELEASED.load(Ordering::SeqCst), USAGE_STATISTICS.load(Ordering::SeqCst), super::guard::agent_session())
 }
 

@@ -36,6 +36,8 @@ pub trait ChatActionsHost: ChatStateHost {
     fn ca_leave_detached(&mut self, cx: &mut Context<Self>) -> bool;
     fn ca_select_channel(&mut self, ch: Id, cx: &mut Context<Self>);
     fn ca_open_channel_chat(&mut self, ch: Id, cx: &mut Context<Self>);
+    fn ca_prepare_jump(&mut self, _ch: Id) {}
+    fn ca_fetch_jump_channel(&mut self, _ch: Id, _cx: &mut Context<Self>) {}
     fn ca_burst_write(&mut self, channel: Id, msg: Id, r: &Reaction, cx: &mut Context<Self>);
     fn ca_burst_upsell(cx: &mut Context<Self>);
     fn ca_sync_area(&mut self, input: &Entity<TextareaState>, cx: &mut Context<Self>);
@@ -403,6 +405,13 @@ pub trait ChatActionsHost: ChatStateHost {
     fn jump_to_message(&mut self, channel: Id, id: Id, cx: &mut Context<Self>) {
         self.chat_mut().pins = None;
         self.chat_mut().reply_return = None;
+        self.ca_prepare_jump(channel);
+        self.chat_mut().pending_jump = Some((channel, id));
+        if self.channel(channel).is_none() {
+            self.ca_fetch_jump_channel(channel, cx);
+            cx.notify();
+            return;
+        }
         let vocal = self.channel(channel).is_some_and(|c| c.guild.is_some() && matches!(c.kind, ChannelKind::Voice | ChannelKind::Stage));
         if vocal {
             phoenix_voice_ui::call::set_chat_open(channel, true);
@@ -436,12 +445,18 @@ pub trait ChatActionsHost: ChatStateHost {
             return;
         };
         let found = e.msgs.iter().position(|m| m.id == id);
+        let len = e.msgs.len();
         let pending = e.loading || !e.loaded_once;
         let newer = e.msgs.first().is_some_and(|m| m.id.0 < id.0);
         let reached_start = e.reached_start;
         let before = e.msgs.first().map(|m| m.id);
         if let Some(ix) = found {
-            self.message_list().scroll_to_reveal_item(ix + 1);
+            if ix + 1 < len {
+                self.message_list().scroll_to(gpui::ListOffset { item_ix: ix + 1, offset_in_item: gpui::px(0.) });
+                self.chat_mut().at_bottom = false;
+            } else {
+                self.message_list().scroll_to_reveal_item(ix + 1);
+            }
             self.flash_message(id, cx);
             return;
         }
@@ -451,14 +466,11 @@ pub trait ChatActionsHost: ChatStateHost {
             }
             return;
         }
-        if newer {
-            return;
-        }
         if pages == JUMP_MAX_PAGES {
             self.ca_jump_around(channel, id, cx);
             return;
         }
-        if pages == 0 || reached_start {
+        if newer || pages == 0 || reached_start {
             return;
         }
         if let Some(e) = self.messages_mut().get_mut(&channel) {

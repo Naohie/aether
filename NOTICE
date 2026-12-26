@@ -1,0 +1,17 @@
+Aether
+Copyright (c) 2026 Aether contributors
+
+This project is a modified derivative work based on Discord Phoenix (project-phoenix):
+  https://github.com/RoxasYTB/project-phoenix
+  Copyright (c) 2026 Discord Phoenix contributors
+
+Discord Phoenix is dual-licensed under either the Apache License, Version 2.0
+(see LICENSE-APACHE) or the MIT License (see LICENSE-MIT), at your option.
+
+Modifications in Aether include Windows bug fixes, audio/video and screen-sharing
+diagnostics/reliability improvements, search navigation fixes, fake-deafen mute
+handling, and UI/feature customizations.
+
+"Discord" and the Discord logo are trademarks of Discord Inc. Aether is an
+independent, unofficial project not affiliated with, endorsed by, or sponsored
+by Discord Inc.

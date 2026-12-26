@@ -1,5 +1,10 @@
 /target
 /target-*
+/dist/
 *.token
 .env
+*.mp4
+*.mov
+*.mkv
+*.log
 __pycache__/

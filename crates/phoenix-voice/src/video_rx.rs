@@ -341,7 +341,8 @@ impl VideoReceiver {
                 give_up.push(ssrc);
             }
             let live = t.heard.is_some_and(|at| now.duration_since(at) < LIVE_WINDOW);
-            if live && t.waiting_key && t.last_key_request.is_none_or(|at| now.duration_since(at) >= KEYFRAME_INTERVAL) {
+            let interval = if live { KEYFRAME_INTERVAL } else { Duration::from_secs(2) };
+            if t.waiting_key && t.last_key_request.is_none_or(|at| now.duration_since(at) >= interval) {
                 t.last_key_request = Some(now);
                 self.stats.keyframe_requests += 1;
                 out.push(Request::KeyFrame { media_ssrc: ssrc });
@@ -650,5 +651,19 @@ mod tests {
         r.remove_user(7);
         assert_eq!(r.user_for(1), None);
         assert!(r.layers(7).is_empty());
+    }
+
+    #[test]
+    fn waiting_keyframe_requests_pli_even_without_recent_packets() {
+        let mut r = VideoReceiver::default();
+        r.set_layers(42, vec![Layer { ssrc: 9001, rtx_ssrc: 9002, quality: 100 }]);
+        r.request_keyframe(42);
+        let t0 = Instant::now();
+        let (reqs, _) = r.poll(t0);
+        assert!(reqs.iter().any(|q| matches!(q, Request::KeyFrame { media_ssrc: 9001 })));
+        let (reqs_soon, _) = r.poll(t0 + Duration::from_millis(500));
+        assert!(!reqs_soon.iter().any(|q| matches!(q, Request::KeyFrame { .. })));
+        let (reqs_later, _) = r.poll(t0 + Duration::from_secs(2));
+        assert!(reqs_later.iter().any(|q| matches!(q, Request::KeyFrame { media_ssrc: 9001 })));
     }
 }

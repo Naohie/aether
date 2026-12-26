@@ -66,7 +66,7 @@ impl DesktopHost for PhoenixApp {
     }
 
     fn ptt_cue_allowed(&self) -> bool {
-        !(self.vc.voice_channel.is_none() || self.vc.mic_muted || self.vc.deafened)
+        !(self.vc.voice_channel.is_none() || self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen())
     }
 
     fn open_notification(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -103,7 +103,7 @@ impl DesktopHost for PhoenixApp {
         cx.notify();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn tray_state(&self) -> phoenix_desktop::tray::TrayState {
         use phoenix_desktop::tray::{TrayState, unread_icon};
         let connected = self.vc.voice_channel.is_some();
@@ -114,7 +114,7 @@ impl DesktopHost for PhoenixApp {
         let f = if connected { crate::ui::voice_panel::flags(self.me.id) } else { Default::default() };
         TrayState {
             connected,
-            muted: self.vc.mic_muted || self.vc.deafened,
+            muted: self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen(),
             deafened: self.vc.deafened,
             speaking: connected && crate::voice::call::manager().control().transmitting(),
             server_mute: f.server_mute,
@@ -125,7 +125,7 @@ impl DesktopHost for PhoenixApp {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn tray_command(&mut self, cmd: phoenix_desktop::tray::Cmd, cx: &mut Context<Self>) {
         use phoenix_desktop::tray::Cmd;
         match cmd {

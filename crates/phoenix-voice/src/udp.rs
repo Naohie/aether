@@ -68,7 +68,7 @@ pub fn parse_discovery_response(b: &[u8]) -> Result<(String, u16)> {
 }
 
 pub struct MediaSocket {
-    socket: UdpSocket,
+    socket: std::sync::Arc<UdpSocket>,
     cipher: Option<TransportCipher>,
 }
 
@@ -80,7 +80,16 @@ impl MediaSocket {
             mark_priority(&socket, server.is_ipv4());
         }
         socket.connect(server).await?;
-        Ok(Self { socket, cipher: None })
+        Ok(Self { socket: std::sync::Arc::new(socket), cipher: None })
+    }
+
+    pub fn raw_socket(&self) -> std::sync::Arc<UdpSocket> {
+        self.socket.clone()
+    }
+
+    pub fn encrypt_rtp(&mut self, packet: &[u8]) -> Result<Vec<u8>> {
+        let c = self.cipher.as_mut().ok_or(Error::Protocol("no session description yet".into()))?;
+        c.encrypt_rtp(packet)
     }
 
     pub async fn discover(&self, ssrc: u32) -> Result<(String, u16)> {

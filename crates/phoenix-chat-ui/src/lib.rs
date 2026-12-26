@@ -10,6 +10,7 @@ pub mod avatar_color;
 pub mod automod;
 pub mod automod_view;
 pub mod bars;
+pub mod bobor;
 pub mod burst;
 pub mod channel_unread_bar;
 pub mod burst_tip;

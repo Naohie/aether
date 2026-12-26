@@ -47,9 +47,81 @@ impl NoiseMode {
 }
 
 #[cfg(windows)]
-pub fn cameras() -> Vec<String> {
-    phoenix_voice::media::camera::windows_cameras()
+mod win_cameras {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+
+    const TTL: Duration = Duration::from_secs(15);
+
+    static CACHE: OnceLock<Mutex<(Option<Instant>, Vec<String>, bool)>> = OnceLock::new();
+
+    fn cache() -> &'static Mutex<(Option<Instant>, Vec<String>, bool)> {
+        CACHE.get_or_init(|| Mutex::new((None, Vec::new(), false)))
+    }
+
+    pub(super) fn is_stale(updated: Option<Instant>, now: Instant) -> bool {
+        updated.is_none_or(|t| now.saturating_duration_since(t) >= TTL)
+    }
+
+    fn spawn_refresh() {
+        let res = std::thread::Builder::new()
+            .name("phoenix-camera-list".into())
+            .spawn(|| {
+                let list = phoenix_voice::media::camera::windows_cameras();
+                let mut guard = cache().lock();
+                *guard = (Some(Instant::now()), list, false);
+            });
+        if res.is_err() {
+            cache().lock().2 = false;
+        }
+    }
+
+    pub fn cameras() -> Vec<String> {
+        let (list, should_refresh) = {
+            let mut guard = cache().lock();
+            let stale = is_stale(guard.0, Instant::now());
+            let should_refresh = stale && !guard.2;
+            if should_refresh {
+                guard.2 = true;
+            }
+            (guard.1.clone(), should_refresh)
+        };
+        if should_refresh {
+            spawn_refresh();
+        }
+        list
+    }
+
+    pub fn refresh_cameras() {
+        let should_refresh = {
+            let mut guard = cache().lock();
+            if guard.2 {
+                false
+            } else {
+                guard.2 = true;
+                true
+            }
+        };
+        if should_refresh {
+            spawn_refresh();
+        }
+    }
 }
+
+#[cfg(windows)]
+pub fn cameras() -> Vec<String> {
+    win_cameras::cameras()
+}
+
+#[cfg(windows)]
+pub fn refresh_cameras() {
+    win_cameras::refresh_cameras();
+}
+
+#[cfg(not(windows))]
+pub fn refresh_cameras() {}
 
 #[cfg(target_os = "linux")]
 pub fn cameras() -> Vec<String> {
@@ -130,5 +202,17 @@ mod tests {
         assert_eq!(NoiseMode::effective(&p), NoiseMode::Off);
         assert_eq!(phoenix_i18n::t_in("fr", "voice.noise_krisp", &[]).as_ref(), "Krisp");
         assert_eq!(phoenix_i18n::t_in("en-US", "voice.noise_none", &[]).as_ref(), "None");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_camera_cache_ttl() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        assert!(win_cameras::is_stale(None, now));
+        assert!(!win_cameras::is_stale(Some(now), now));
+        assert!(!win_cameras::is_stale(Some(now), now + Duration::from_secs(14)));
+        assert!(win_cameras::is_stale(Some(now), now + Duration::from_secs(15)));
     }
 }

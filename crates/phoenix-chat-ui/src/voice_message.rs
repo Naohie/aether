@@ -554,7 +554,9 @@ pub fn start_playback(key: &SharedString, cx: &mut App) {
     }
     let rate = vm::PLAYBACK_RATES[ix];
     let ch = usize::from(src.channels.max(1));
-    let off = ((from / rate) * src.rate as f32) as usize * ch;
+    let raw_off = ((from / rate) * src.rate as f32).max(0.) as usize * ch;
+    let aligned_len = (src.samples.len() / ch) * ch;
+    let off = raw_off.min(aligned_len);
     let samples = src.samples.get(off..).map(<[f32]>::to_vec).unwrap_or_default();
     let volume = effective_volume(st, key);
     let handle = effects::play(Arc::new(Pcm { rate: src.rate, channels: src.channels, samples }), volume, false);
@@ -584,10 +586,17 @@ pub fn toggle(key: &SharedString, url: Option<&SharedString>, cx: &mut App) {
     ensure_ticker(cx);
 }
 
-pub fn seek_to(key: &SharedString, frac: f32, duration: f32, cx: &mut App) {
-    let st = store(cx);
+fn seek_position(frac: f32, duration: f32) -> f32 {
+    frac.clamp(0., 1.) * duration
+}
+
+fn seek_to_store(st: &mut Store, key: &SharedString, frac: f32, duration: f32) {
     st.ended.remove(key);
-    st.positions.insert(key.clone(), frac.clamp(0., 1.) * duration);
+    st.positions.insert(key.clone(), seek_position(frac, duration));
+}
+
+pub fn seek_to(key: &SharedString, frac: f32, duration: f32, cx: &mut App) {
+    seek_to_store(store(cx), key, frac, duration);
 }
 
 pub fn seek_start(key: &SharedString, frac: f32, duration: f32, bounds: Bounds<Pixels>, cx: &mut App) {
@@ -969,23 +978,25 @@ pub fn wave_canvas(w: Wave) -> gpui::Canvas<Hitbox> {
                     window.refresh();
                 }
             });
-            if cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).is_some_and(|s| s.key == key) {
-                let drag_b = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).map_or(b, |s| s.bounds);
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        return;
-                    }
-                    let Some(s) = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()) else { return };
-                    let (k, d) = (s.key.clone(), s.duration);
-                    seek_to(&k, frac_in(drag_b, e.position.x), d, cx);
-                    window.refresh();
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        seek_end(cx);
-                    }
-                });
-            }
+            let (k_move, k_up) = (key.clone(), key.clone());
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    return;
+                }
+                let Some(s) = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).filter(|s| s.key == k_move) else {
+                    return;
+                };
+                let (k, d, drag_b) = (s.key.clone(), s.duration, s.bounds);
+                seek_to(&k, frac_in(drag_b, e.position.x), d, cx);
+                window.refresh();
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble
+                    && cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).is_some_and(|s| s.key == k_up)
+                {
+                    seek_end(cx);
+                }
+            });
         },
     )
 }
@@ -1719,7 +1730,7 @@ pub fn attachment_track(key: SharedString, frac: f32, duration: Option<f32>, cx:
     let dragging = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).is_some_and(|s| s.key == key);
     gpui::canvas(
         |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
-        move |b, hitbox, window, cx| {
+        move |b, hitbox, window, _cx| {
             let h6 = f32::from(z(6.));
             let edge = f32::from(z(3.));
             let w = f32::from(b.size.width);
@@ -1768,23 +1779,25 @@ pub fn attachment_track(key: SharedString, frac: f32, duration: Option<f32>, cx:
                     window.refresh();
                 }
             });
-            if cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).is_some_and(|s| s.key == key) {
-                let drag_b = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).map_or(b, |s| s.bounds);
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        return;
-                    }
-                    let Some(s) = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()) else { return };
-                    let (k, d) = (s.key.clone(), s.duration);
-                    seek_to(&k, frac_in(drag_b, e.position.x), d, cx);
-                    window.refresh();
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        seek_end(cx);
-                    }
-                });
-            }
+            let (k_move, k_up) = (key.clone(), key.clone());
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    return;
+                }
+                let Some(s) = cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).filter(|s| s.key == k_move) else {
+                    return;
+                };
+                let (k, d, drag_b) = (s.key.clone(), s.duration, s.bounds);
+                seek_to(&k, frac_in(drag_b, e.position.x), d, cx);
+                window.refresh();
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble
+                    && cx.try_global::<Store>().and_then(|s| s.seek.as_ref()).is_some_and(|s| s.key == k_up)
+                {
+                    seek_end(cx);
+                }
+            });
         },
     )
 }
@@ -2054,5 +2067,22 @@ mod tests {
         let half = fade_shown(&f, now + Duration::from_millis(125), SEND_FADE_MS, ease_in_out);
         assert!((half.l - 0.5).abs() < 0.05, "{half:?}");
         assert_eq!(fade_shown(&f, now + Duration::from_millis(250), SEND_FADE_MS, ease_in_out), f.to);
+    }
+
+    #[test]
+    fn seek_clamps_position_and_clears_ended() {
+        let mut st = Store::default();
+        let key: SharedString = "voice:1".into();
+        let duration = 12.5;
+        st.ended.insert(key.clone(), Instant::now());
+        seek_to_store(&mut st, &key, -0.5, duration);
+        assert_eq!(st.positions.get(&key).copied(), Some(0.0));
+        assert!(!st.ended.contains_key(&key));
+        seek_to_store(&mut st, &key, 1.5, duration);
+        assert_eq!(st.positions.get(&key).copied(), Some(duration));
+        seek_to_store(&mut st, &key, 0.4, duration);
+        assert!((st.positions.get(&key).copied().unwrap_or(-1.) - 5.0).abs() < 1e-5);
+        assert_eq!(seek_position(-0.5, duration), 0.0);
+        assert_eq!(seek_position(1.5, duration), duration);
     }
 }

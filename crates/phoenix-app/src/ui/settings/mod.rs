@@ -38,8 +38,91 @@ pub use phoenix_settings_ui::appearance::{LOCAL_CLIENT_THEME, LOCAL_THEME, clien
 
 pub use phoenix_settings_ui::state::Prefs;
 
+pub fn sync_bobor(local: &LocalPrefs) {
+    use phoenix_backend::types::local_prefs::BoborThemePreset;
+    let preset = match local.bobor.theme_preset {
+        BoborThemePreset::AetherSky => phoenix_theme::PurplePreset::AetherSky,
+        BoborThemePreset::BoborPurple => phoenix_theme::PurplePreset::BoborPurple,
+        BoborThemePreset::MidnightViolet => phoenix_theme::PurplePreset::MidnightViolet,
+        BoborThemePreset::RezePlum => phoenix_theme::PurplePreset::RezePlum,
+        BoborThemePreset::AdaptivePhoto => phoenix_theme::PurplePreset::AdaptivePhoto,
+        BoborThemePreset::Classic => phoenix_theme::PurplePreset::Off,
+    };
+    let wallpaper_path = local.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let has_wallpaper = wallpaper_path.is_some();
+    if let Some(path) = wallpaper_path
+        && (local.bobor.adaptive_wallpaper_theme || local.bobor.theme_preset == BoborThemePreset::AdaptivePhoto)
+    {
+        crate::ui::live_wallpaper::extract_and_apply_palette(path);
+    }
+    phoenix_theme::set_bobor_theme(preset, local.bobor.glass_panels, local.bobor.custom_accent);
+    phoenix_theme::set_panel_translucency(has_wallpaper || local.bobor.glass_panels, local.bobor.panel_opacity);
+    phoenix_voice::audio::set_low_latency_mode(local.bobor.game_mode_ts3);
+    if !local.bobor.fake_deafen && phoenix_voice::audio::fake_deafen() {
+        phoenix_voice::audio::set_fake_deafen(false);
+        phoenix_voice_session::call::sync_fake_deafen();
+    }
+    phoenix_api::rest::science::set_anti_telemetry(local.bobor.anti_telemetry || local.bobor.game_mode_ts3);
+    phoenix_backend::types::stream::set_unlock_quality(local.bobor.unlock_stream_quality);
+    phoenix_backend::types::stream::set_custom_bitrate_mbps(local.bobor.custom_stream_bitrate_mbps);
+    phoenix_desktop::sounds::set_custom_sounds(local.bobor.custom_sounds.clone());
+    crate::discord_backend::SILENT_TYPING.store(local.bobor.silent_typing, std::sync::atomic::Ordering::Relaxed);
+    crate::discord_backend::NO_ACKS.store(
+        local.bobor.invisible_read || phoenix_api::rest::guard::env_agent_session(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    phoenix_chat_ui::bobor::sync_flags(
+        local.bobor.message_logger,
+        local.bobor.double_click_action,
+        local.bobor.translator,
+        local.bobor.translate_lang.clone(),
+        local.bobor.clean_links,
+        local.bobor.quick_copy,
+    );
+    phoenix_chat_ui::bobor::sync_aether_flags(
+        local.bobor.fake_nitro,
+        local.bobor.long_message_split,
+        local.bobor.layout_converter,
+        local.bobor.user_tags_enabled,
+        local.bobor.name_history_enabled,
+        local.bobor.quick_media_download,
+        local.bobor.zen_mode,
+    );
+    phoenix_chat_ui::bobor::set_user_tags(local.bobor.user_tags.clone());
+    phoenix_voice_ui::panel_ui::set_bobor_voice_flags(
+        local.bobor.call_timer,
+        local.bobor.voice_boost_400,
+        local.bobor.speaking_overlay,
+    );
+    phoenix_voice_ui::panel_ui::set_aether_voice_extras(
+        local.bobor.voice_equalizer,
+        local.bobor.voice_log,
+        local.bobor.fake_deafen,
+    );
+    phoenix_menus_ui::user_menu::set_quick_copy(local.bobor.quick_copy);
+    phoenix_profile_ui::sections::set_show_account_dates(local.bobor.account_dates);
+    crate::ui::sidebar::set_show_hidden_channels(local.bobor.show_hidden_channels);
+}
+
 pub fn load_prefs() -> Prefs {
-    let local = LocalPrefs::load();
+    let mut local = LocalPrefs::load();
+    if local.wallpaper_image.is_none()
+        && let Some(p) = crate::ui::live_wallpaper::reze_left_path()
+    {
+        local.wallpaper_image = Some(p);
+        local.live_wallpaper = phoenix_backend::types::local_prefs::LiveWallpaperMode::RezeDusk;
+        local.bobor.glass_panels = true;
+        local.wallpaper_opacity = 0.85;
+    }
+    phoenix_settings_ui::appearance::set_bobor_sync_hook(|p| sync_bobor(p));
+    phoenix_settings_ui::appearance::set_reze_preset_hook(|left| {
+        if left {
+            crate::ui::live_wallpaper::reze_left_path()
+        } else {
+            crate::ui::live_wallpaper::reze_center_path()
+        }
+    });
+    sync_bobor(&local);
     crate::notifications::set_enabled(local.notifications_on());
     crate::sounds::sync_prefs(&local);
     crate::voice::dave_key::sync_prefs(&local);

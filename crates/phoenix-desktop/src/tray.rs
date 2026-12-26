@@ -1,7 +1,8 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 use std::time::Duration;
@@ -10,8 +11,10 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global, WeakEntity};
 
 use crate::host::DesktopHost;
+#[cfg(target_os = "linux")]
 use zbus::object_server::SignalEmitter;
 
+#[cfg(target_os = "linux")]
 pub use crate::activation;
 
 pub static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -57,12 +60,15 @@ pub fn unread_icon(badge: bool, any_unread: bool, mentions: u32, pending: u32) -
     badge && (any_unread || mentions > 0 || pending > 0)
 }
 
+#[cfg(target_os = "linux")]
 pub const LAUNCHER_PATH: &str = "/com/canonical/unity/launcherentry/discord_phoenix";
 
+#[cfg(target_os = "linux")]
 pub fn launcher_uri() -> String {
     format!("application://{}.desktop", phoenix_base::APP_ID)
 }
 
+#[cfg(target_os = "linux")]
 pub fn launcher_props(count: u32) -> HashMap<&'static str, zbus::zvariant::Value<'static>> {
     HashMap::from([("count", zbus::zvariant::Value::from(i64::from(count))), ("count-visible", zbus::zvariant::Value::from(count > 0))])
 }
@@ -84,8 +90,10 @@ pub enum Cmd {
 
 
 
+#[cfg(target_os = "linux")]
 pub const ICON_NAMES: [&str; 6] = ["tray", "tray-unread", "tray-connected", "tray-speaking", "tray-muted", "tray-deafened"];
 
+#[cfg(target_os = "linux")]
 type Pixmap = Vec<(i32, i32, Vec<u8>)>;
 
 pub struct Labels {
@@ -101,6 +109,7 @@ pub struct Labels {
     pub quit: String,
 }
 
+#[cfg(target_os = "linux")]
 fn client_tray_dirs() -> Vec<PathBuf> {
     let Some(home) = phoenix_base::paths::home() else { return Vec::new() };
     let mut out = Vec::new();
@@ -121,16 +130,19 @@ fn client_tray_dirs() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(target_os = "linux")]
 fn argb(img: &image::RgbaImage) -> (i32, i32, Vec<u8>) {
     let data = img.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
     (img.width() as i32, img.height() as i32, data)
 }
 
+#[cfg(target_os = "linux")]
 fn load_png(path: &Path) -> Option<image::RgbaImage> {
     let bytes = std::fs::read(path).ok()?;
     Some(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8())
 }
 
+#[cfg(target_os = "linux")]
 fn app_pixmap() -> Pixmap {
     let Ok(img) = image::load_from_memory_with_format(crate::WINDOW_ICON_PNG, image::ImageFormat::Png) else {
         return Vec::new();
@@ -138,14 +150,17 @@ fn app_pixmap() -> Pixmap {
     vec![argb(&image::imageops::resize(&img.to_rgba8(), 24, 24, image::imageops::FilterType::Lanczos3))]
 }
 
+#[cfg(target_os = "linux")]
 pub fn tray_file(dir: &Path, name: &str) -> PathBuf {
     dir.join("linux").join(format!("{name}.png"))
 }
 
+#[cfg(target_os = "linux")]
 fn client_pixmaps(dir: &Path, name: &str) -> Pixmap {
     load_png(&tray_file(dir, name)).map(|img| vec![argb(&img)]).unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 pub fn icons() -> HashMap<&'static str, Pixmap> {
     let fallback = app_pixmap();
     let dir = client_tray_dirs().into_iter().next();
@@ -161,6 +176,7 @@ pub fn icons() -> HashMap<&'static str, Pixmap> {
 
 
 
+#[cfg(target_os = "linux")]
 pub async fn serve(
     tx: mpsc::UnboundedSender<Cmd>,
     mut states: mpsc::UnboundedReceiver<TrayState>,
@@ -214,12 +230,14 @@ pub async fn serve(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 struct Item {
     tx: mpsc::UnboundedSender<Cmd>,
     icons: HashMap<&'static str, Pixmap>,
     state: TrayState,
 }
 
+#[cfg(target_os = "linux")]
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
@@ -245,7 +263,7 @@ impl Item {
     }
     #[zbus(property)]
     fn title(&self) -> String {
-        "Discord Phoenix".into()
+        "Aether".into()
     }
     #[zbus(property)]
     fn status(&self) -> String {
@@ -261,7 +279,7 @@ impl Item {
     }
     #[zbus(property)]
     fn tool_tip(&self) -> (String, Pixmap, String, String) {
-        (String::new(), Vec::new(), "Discord Phoenix".into(), String::new())
+        (String::new(), Vec::new(), "Aether".into(), String::new())
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -273,6 +291,7 @@ impl Item {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Menu {
     tx: mpsc::UnboundedSender<Cmd>,
     labels: Labels,
@@ -280,19 +299,21 @@ struct Menu {
     revision: u32,
 }
 
-const ID_OPEN: i32 = 1;
+pub(crate) const ID_OPEN: i32 = 1;
 const ID_SEP_VOICE: i32 = 2;
-const ID_MUTE: i32 = 3;
-const ID_DEAFEN: i32 = 4;
-const ID_VOICE_SETTINGS: i32 = 5;
+pub(crate) const ID_MUTE: i32 = 3;
+pub(crate) const ID_DEAFEN: i32 = 4;
+pub(crate) const ID_VOICE_SETTINGS: i32 = 5;
 const ID_SEP_META: i32 = 6;
-const ID_ACK: i32 = 7;
+pub(crate) const ID_ACK: i32 = 7;
 const ID_SEP_QUIT: i32 = 8;
-const ID_QUIT: i32 = 9;
-const ID_UPDATES: i32 = 10;
+pub(crate) const ID_QUIT: i32 = 9;
+pub(crate) const ID_UPDATES: i32 = 10;
 
+#[cfg(target_os = "linux")]
 type Props = HashMap<String, zbus::zvariant::OwnedValue>;
 
+#[cfg(target_os = "linux")]
 fn props(pairs: &[(&str, zbus::zvariant::Value<'_>)]) -> Props {
     pairs
         .iter()
@@ -336,6 +357,7 @@ pub fn menu_ids(state: &TrayState) -> Vec<i32> {
     ids
 }
 
+#[cfg(target_os = "linux")]
 impl Menu {
     fn item_props(&self, id: i32) -> Props {
         use zbus::zvariant::Value;
@@ -375,6 +397,7 @@ impl Menu {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl Menu {
     fn get_layout(
@@ -506,7 +529,7 @@ fn push<H: DesktopHost>(cx: &mut App) {
 }
 
 pub fn spawn<H: DesktopHost>(cx: &mut App) {
-    if !cfg!(target_os = "linux") || std::env::var_os("PHOENIX_NO_TRAY").is_some() {
+    if std::env::var_os("PHOENIX_NO_TRAY").is_some() {
         return;
     }
     let (tx, mut rx) = mpsc::unbounded::<Cmd>();
@@ -523,6 +546,7 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
         acknowledgements: phoenix_i18n::t!("tray.acknowledgements").to_string(),
         quit: phoenix_i18n::t!("tray.quit").to_string(),
     };
+    #[cfg(target_os = "linux")]
     let spawned = std::thread::Builder::new().name("phoenix-tray".into()).spawn(move || {
         let icons = icons();
         if let Err(e) = zbus::block_on(serve(tx, state_rx, labels, icons)) {
@@ -530,6 +554,8 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
         }
         RUNNING.store(false, Ordering::Relaxed);
     });
+    #[cfg(windows)]
+    let spawned = crate::tray_windows::spawn_worker(tx, state_rx, labels);
     if spawned.is_err() {
         return;
     }
@@ -547,12 +573,19 @@ pub fn spawn<H: DesktopHost>(cx: &mut App) {
 }
 
 pub fn activate(cx: &mut App) {
+    #[cfg(target_os = "linux")]
     let mut token = activation::take();
     for w in cx.windows() {
         let _ = w.update(cx, |_, window, _| {
+            #[cfg(target_os = "linux")]
             let granted = token.as_deref().is_some_and(|t| activation::activate(window, t));
+            #[cfg(not(target_os = "linux"))]
+            let granted = false;
             if granted {
-                token = None;
+                #[cfg(target_os = "linux")]
+                {
+                    token = None;
+                }
             } else {
                 window.activate_window();
             }
@@ -581,6 +614,7 @@ fn handle<H: DesktopHost>(cmd: Cmd, cx: &mut App) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tray_uses_the_linux_png_like_the_client() {
         assert_eq!(tray_file(Path::new("/s"), "tray-unread"), Path::new("/s/linux/tray-unread.png"));
@@ -632,6 +666,7 @@ mod tests {
         assert!(!unread_icon(false, true, 3, 1));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn launcher_entry_carries_the_count() {
         assert_eq!(launcher_uri(), "application://discord-phoenix.desktop");

@@ -388,13 +388,15 @@ fn refresh_when_idle<H: HistoryHost>(app: &mut H, channel: Id, messages: Vec<Mes
 }
 
 fn replace_page<H: HistoryHost>(app: &mut H, channel: Id, msgs: Vec<Message>, rendered: Vec<RenderedMessage>, cx: &mut Context<H>) {
-    let anchor = (app.selected_channel() == Some(channel) && !app.chat_at_bottom()).then(|| {
+    let jumping = app.chat().pending_jump.is_some_and(|(c, _)| c == channel);
+    let anchor = (!jumping && app.selected_channel() == Some(channel) && !app.chat_at_bottom()).then(|| {
         let top = app.message_list().logical_scroll_top();
         let id = top.item_ix.checked_sub(1).and_then(|i| app.history(channel)?.msgs.get(i).map(|m| m.id));
         (id, top.offset_in_item)
     });
     insert_first_page(app, channel, msgs, rendered, cx);
-    if let Some((Some(id), offset_in_item)) = anchor
+    if !app.chat().pending_jump.is_some_and(|(c, _)| c == channel)
+        && let Some((Some(id), offset_in_item)) = anchor
         && let Some(ix) = app.history(channel).and_then(|e| e.index_of(id))
     {
         app.message_list().scroll_to(ListOffset { item_ix: ix + 1, offset_in_item });
@@ -473,12 +475,13 @@ pub fn page_resolver<H: HistoryHost>(app: &H, msgs: &[Message]) -> PageResolver 
 }
 
 fn finish_first_page<H: HistoryHost>(a: &mut H, id: Id, loaded: bool, msgs: Vec<Message>, rendered: Vec<RenderedMessage>, cx: &mut Context<H>) {
+    let had_jump = a.chat().pending_jump.is_some_and(|(c, _)| c == id);
     if loaded {
         a.observe_history(id, &msgs);
     }
     insert_first_page(a, id, msgs, rendered, cx);
     a.apply_read_mark(id);
-    if loaded {
+    if loaded && !had_jump && !a.chat().pending_jump.is_some_and(|(c, _)| c == id) {
         a.restore_chat_position(id, cx);
     }
 }

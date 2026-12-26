@@ -283,7 +283,7 @@ pub fn render<H: LoginHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -
     )
     .mt(z(4.))
     .on_click(cx.listener(|a, _, _, cx| toggle_token(a, cx)));
-    let show_toggle = app.login().with_token;
+    let show_toggle = true;
     let form = div()
         .tag(|| "login-form".into())
         .flex_1()

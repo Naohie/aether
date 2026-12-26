@@ -17,15 +17,19 @@ use crate::video::{VideoImage, demo_still};
 
 pub fn schedule_video_refresh(window: &Window, cx: &gpui::App) {
     thread_local! {
-        static PENDING: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> = Default::default();
+        static PENDING: std::cell::RefCell<std::collections::HashSet<(gpui::WindowId, gpui::EntityId)>> = Default::default();
     }
 
     let id = window.window_handle().window_id();
-    if PENDING.with(|pending| pending.borrow_mut().insert(id)) {
+    let view = window.current_view();
+    if PENDING.with(|pending| pending.borrow_mut().insert((id, view))) {
         window.spawn(cx, async move |cx| {
             cx.background_executor().timer(Duration::from_millis(12)).await;
-            PENDING.with(|pending| pending.borrow_mut().remove(&id));
-            let _ = cx.update(|window, _| window.refresh());
+            PENDING.with(|pending| pending.borrow_mut().remove(&(id, view)));
+            let _ = cx.update(|window, cx| {
+                cx.notify(view);
+                window.refresh();
+            });
         }).detach();
     }
 }
@@ -124,6 +128,9 @@ pub fn render<H: CallRoomHost>(app: &H, window: &mut Window, cx: &mut Context<H>
     let (fade, fading) = overlay_opacity();
     if fading || H::call_effects_active() {
         window.request_animation_frame();
+        if vcall::camera_active() || vcall::remote_video_active() {
+            schedule_video_refresh(window, cx);
+        }
     } else if vcall::camera_active() || vcall::remote_video_active() {
         schedule_video_refresh(window, cx);
     }
@@ -216,17 +223,21 @@ pub fn render_private<H: CallRoomHost>(app: &H, header: gpui::Div, window: &mut 
     let (fade, fading) = overlay_opacity();
     if video && fading {
         window.request_animation_frame();
+        if vcall::camera_active() || vcall::remote_video_active() {
+            schedule_video_refresh(window, cx);
+        }
     } else if video && (vcall::camera_active() || vcall::remote_video_active()) {
         schedule_video_refresh(window, cx);
     }
     let header = header.bg(gpui::transparent_black()).border_color(gpui::transparent_black());
+    DRAWN.with(|d| d.borrow_mut().clear());
     let body: AnyElement = if popped {
         popped_out(cx).flex_1().min_h_0().w_full().into_any_element()
     } else if video {
         let avail = (h - (m_header() + 8.) - (49. + 19. + 12.)).max(40.);
         let (_cols, tw) = grid(tiles.len(), w, avail, 8.);
         let th = tw * 9. / 16.;
-        div()
+        let el = div()
             .flex_1()
             .min_h_0()
             .px(z(8.))
@@ -236,7 +247,9 @@ pub fn render_private<H: CallRoomHost>(app: &H, header: gpui::Div, window: &mut 
             .justify_center()
             .gap(z(8.))
             .children(tiles.iter().map(|tile| render_tile(app, tile, tw, th, tw, fade, cx)))
-            .into_any_element()
+            .into_any_element();
+        report_video_view(app, app.call_members(ch), None, zoom * window.scale_factor());
+        el
     } else {
         let users: Vec<Id> = app.call_members(ch).to_vec();
         let size = voice_avatar_size(users.len(), w);
@@ -287,8 +300,9 @@ fn voice_avatar<H: CallRoomHost>(app: &H, user: Id, size: f32) -> AnyElement {
     let me = user == app.me().id;
     let mut f = phoenix_backend::voice_flags::flags(user);
     if me {
-        f.self_mute = app.vc().mic_muted;
-        f.self_deaf = app.vc().deafened;
+        let fake_deaf = phoenix_voice::audio::fake_deafen();
+        f.self_mute = app.vc().mic_muted || fake_deaf;
+        f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let local_muted = !me && prefs::prefs().lock().user(user).muted;
     let can_ring = !(f.self_mute || f.server_mute) && !(f.self_deaf || f.server_deaf) && !local_muted;
@@ -416,8 +430,9 @@ fn stream_tile<H: CallRoomHost>(app: &H, owner: Id, me: bool, cx: &mut Context<H
 fn user_tile<H: CallRoomHost>(app: &H, user: Id, me: bool, (w, h, rule_w): (f32, f32, f32), cx: &mut Context<H>) -> UserTile {
     let mut f = phoenix_backend::voice_flags::flags(user);
     if me {
-        f.self_mute = app.vc().mic_muted;
-        f.self_deaf = app.vc().deafened;
+        let fake_deaf = phoenix_voice::audio::fake_deafen();
+        f.self_mute = app.vc().mic_muted || fake_deaf;
+        f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let speaking = app.voice().is_speaking(user);
     let sb = phoenix_voice_session::soundboard::is_user_playing(user);

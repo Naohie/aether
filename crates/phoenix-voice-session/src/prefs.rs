@@ -133,7 +133,7 @@ impl VoicePrefs {
                 m.iter()
                     .filter_map(|(k, u)| {
                         let id = k.parse().ok()?;
-                        let volume = u.get("volume").and_then(Value::as_u64).unwrap_or(100).min(200) as u32;
+                        let volume = u.get("volume").and_then(Value::as_u64).unwrap_or(100).min(400) as u32;
                         let muted = u.get("muted").and_then(Value::as_bool).unwrap_or(false);
                         let soundboard_muted = u.get("soundboard_muted").and_then(Value::as_bool).unwrap_or(false);
                         let video_disabled = u.get("video_disabled").and_then(Value::as_bool).unwrap_or(false);
@@ -149,7 +149,7 @@ impl VoicePrefs {
                 m.iter()
                     .filter_map(|(k, u)| {
                         let id = k.parse().ok()?;
-                        let volume = u.get("volume").and_then(Value::as_f64).map_or(STREAM_DEFAULT_VOLUME, |x| x.clamp(0., 200.) as f32);
+                        let volume = u.get("volume").and_then(Value::as_f64).map_or(STREAM_DEFAULT_VOLUME, |x| x.clamp(0., 400.) as f32);
                         let muted = u.get("muted").and_then(Value::as_bool).unwrap_or(false);
                         Some((id, StreamAudio { volume, muted }))
                     })
@@ -379,7 +379,7 @@ pub fn stream_audio(owner: Id) -> StreamAudio {
 
 pub fn stream_slider(owner: Id) -> f32 {
     let s = stream_audio(owner);
-    if s.muted { 0. } else { perceptual(s.volume) / 200. }
+    if s.muted { 0. } else { (perceptual(s.volume) / 200.).clamp(0., 1.) }
 }
 
 pub fn set_stream_slider(owner: Id, frac: f32, save: bool) {
@@ -416,7 +416,7 @@ pub fn participant_slider(user: Id, stream: bool) -> f32 {
         return stream_slider(user);
     }
     let u = prefs().lock().user(user);
-    if u.muted { 0. } else { u.volume as f32 / 200. }
+    if u.muted { 0. } else { (u.volume as f32 / 200.).clamp(0., 1.) }
 }
 
 pub fn set_participant_slider(user: Id, stream: bool, frac: f32) {
@@ -487,7 +487,9 @@ mod tests {
         p.streams.insert(5, StreamAudio::default());
         assert!(p.to_json()["streams"].as_object().unwrap().is_empty());
         let c = VoicePrefs::from_json(&json!({"streams": {"9": {"volume": 900}}}));
-        assert_eq!(c.stream(Id(9)).volume, 200.);
+        assert_eq!(c.stream(Id(9)).volume, 400.);
+        let u = VoicePrefs::from_json(&json!({"users": {"9": {"volume": 900}}}));
+        assert_eq!(u.user(Id(9)).volume, 400);
     }
 
     #[test]

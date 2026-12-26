@@ -31,6 +31,7 @@ struct OwnStream {
     conn: Option<VoiceConnection>,
     capture: Option<phoenix_voice::media::camera::Camera>,
     input: Option<phoenix_voice::media::camera::Input>,
+    input_spec: Option<OwnInputSpec>,
     size: Option<(u32, u32)>,
     #[cfg(target_os = "linux")]
     portal: Option<phoenix_voice::screencast::PortalSession>,
@@ -40,6 +41,27 @@ struct OwnStream {
     sound: Option<phoenix_voice::media::soundshare::Source>,
     audio_tx: Option<mpsc::UnboundedSender<AudioOut>>,
     soundshare: Option<phoenix_voice::media::soundshare::Soundshare>,
+}
+
+#[derive(Clone)]
+enum OwnInputSpec {
+    TestPattern,
+    #[cfg(windows)]
+    Camera(String),
+    #[cfg(windows)]
+    Selected(phoenix_voice::media::desktop::Target),
+}
+
+impl OwnInputSpec {
+    fn to_input(&self) -> phoenix_voice::media::camera::Input {
+        match self {
+            Self::TestPattern => phoenix_voice::media::camera::Input::TestPattern,
+            #[cfg(windows)]
+            Self::Camera(name) => phoenix_voice::media::camera::Input::from_name(Some(name.as_str())),
+            #[cfg(windows)]
+            Self::Selected(target) => phoenix_voice::media::camera::Input::Selected(*target),
+        }
+    }
 }
 
 struct Watch {
@@ -146,6 +168,8 @@ struct State {
     ptt_key: Option<String>,
     global_binds: Vec<(String, String, String)>,
     camera_on: bool,
+    camera_starting: bool,
+    camera_token: u64,
     priority: bool,
     camera_device: Option<String>,
     camera: Option<phoenix_voice::media::camera::Camera>,
@@ -281,12 +305,23 @@ fn push_video(map: &'static Mutex<Decoders>, user: u64, codec: phoenix_voice::co
     use std::sync::atomic::{AtomicU8, Ordering};
 
     static SOFTWARE_ONLY: AtomicU8 = AtomicU8::new(0);
+    static HW_CRASHES: OnceLock<Mutex<[u8; 8]>> = OnceLock::new();
+    let crashes = HW_CRASHES.get_or_init(Default::default);
+    let codec_idx = (codec as usize) & 7;
     let codec_bit = |codec: phoenix_voice::codec::Codec| 1u8 << (codec as u8);
     if let Some(d) = r.get_mut(&user) {
         let dead = !d.alive();
         if dead && d.hwaccel() {
-            tracing::warn!("hardware video decoder stopped, using the software decoder");
-            SOFTWARE_ONLY.fetch_or(codec_bit(d.codec()), Ordering::Relaxed);
+            let ci = (d.codec() as usize) & 7;
+            let count = {
+                let mut arr = crashes.lock();
+                arr[ci] = arr[ci].saturating_add(1);
+                arr[ci]
+            };
+            if d.decoded() == 0 || count >= 2 {
+                tracing::warn!(count, "hardware video decoder stopped, using the software decoder");
+                SOFTWARE_ONLY.fetch_or(codec_bit(d.codec()), Ordering::Relaxed);
+            }
         }
         if d.codec() != codec || dead {
             r.remove(&user);
@@ -314,19 +349,33 @@ fn push_video(map: &'static Mutex<Decoders>, user: u64, codec: phoenix_voice::co
             }
         }
     }
-    if let Some(d) = r.get_mut(&user)
-        && let Err(error) = d.try_push(frame)
-    {
-        let decoded = d.decoded();
-        let hardware = d.hwaccel();
-        if hardware && decoded == 0 {
-            SOFTWARE_ONLY.fetch_or(codec_bit(codec), Ordering::Relaxed);
+    if let Some(d) = r.get_mut(&user) {
+        match d.try_push_frame(frame, keyframe) {
+            Ok(phoenix_voice::media::ffmpeg::PushStatus::Pushed) => return false,
+            Ok(phoenix_voice::media::ffmpeg::PushStatus::Full) => {
+                tracing::debug!(?codec, decoded = d.decoded(), hardware = d.hwaccel(), "video decoder input full, dropping frame until keyframe");
+                return d.take_pli_request();
+            }
+            Err(error) => {
+                let decoded = d.decoded();
+                let hardware = d.hwaccel();
+                if hardware {
+                    let count = {
+                        let mut arr = crashes.lock();
+                        arr[codec_idx] = arr[codec_idx].saturating_add(1);
+                        arr[codec_idx]
+                    };
+                    if decoded == 0 || count >= 2 {
+                        SOFTWARE_ONLY.fetch_or(codec_bit(codec), Ordering::Relaxed);
+                    }
+                }
+                let decoder = r.remove(&user);
+                drop(r);
+                tracing::warn!(?codec, %error, decoded, hardware, "video decoder reset while receiving a frame");
+                drop(decoder);
+                return true;
+            }
         }
-        let decoder = r.remove(&user);
-        drop(r);
-        tracing::warn!(?codec, %error, decoded, hardware, "video decoder reset while receiving a frame");
-        drop(decoder);
-        return true;
     }
     false
 }
@@ -404,9 +453,12 @@ impl phoenix_voice::media::VideoEncoder for PreviewOnly {
 
 enum VideoTest {
     Idle,
+    Starting { token: u64 },
     Running { camera: phoenix_voice::media::camera::Camera, seen: std::time::Instant, started: std::time::Instant },
     Failed(super::MediaFailure),
 }
+
+static VIDEO_TEST_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn video_test() -> &'static Mutex<VideoTest> {
     static T: OnceLock<Mutex<VideoTest>> = OnceLock::new();
@@ -416,34 +468,70 @@ fn video_test() -> &'static Mutex<VideoTest> {
 const VIDEO_TEST_IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 pub fn start_video_test() {
-    let mut t = video_test().lock();
-    if matches!(*t, VideoTest::Running { .. }) {
-        return;
-    }
-    if !phoenix_voice::media::ffmpeg::available() {
-        *t = VideoTest::Failed(super::MediaFailure::NoFfmpeg);
-        return;
-    }
-    let device = super::prefs::prefs().lock().camera_device.clone();
-    let input = phoenix_voice::media::camera::Input::from_name(device.as_deref());
-    #[cfg(not(windows))]
-    if let phoenix_voice::media::camera::Input::Device(dev) = &input
-        && !std::path::Path::new(dev).exists()
-    {
-        *t = VideoTest::Failed(super::MediaFailure::NoDevice);
-        return;
-    }
-    let (width, height, fps) = CAMERA_SIZE;
-    let params = phoenix_voice::media::camera::CaptureParams { width, height, fps, bitrate: 0 };
-    match phoenix_voice::media::camera::Camera::start_with_factory(input, params, false, |_| Ok(Box::new(PreviewOnly) as Box<dyn phoenix_voice::media::VideoEncoder>), |_| {}) {
-        Ok(camera) => {
-            let now = std::time::Instant::now();
-            *t = VideoTest::Running { camera, seen: now, started: now };
-            drop(t);
-            watch_video_test();
+    let token = {
+        let mut t = video_test().lock();
+        if matches!(*t, VideoTest::Starting { .. } | VideoTest::Running { .. }) {
+            return;
         }
-        Err(e) => {
-            *t = VideoTest::Failed(if e.to_string().contains("no video capture device") { super::MediaFailure::NoDevice } else { super::MediaFailure::Other(e.to_string()) });
+        let token = VIDEO_TEST_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+        *t = VideoTest::Starting { token };
+        token
+    };
+    let device = super::prefs::prefs().lock().camera_device.clone();
+    let spawned = std::thread::Builder::new().name("phoenix-video-test-start".into()).spawn(move || {
+        let result = if !phoenix_voice::media::ffmpeg::available() {
+            Err(super::MediaFailure::NoFfmpeg)
+        } else {
+            let input = phoenix_voice::media::camera::Input::from_name(device.as_deref());
+            #[cfg(not(windows))]
+            let missing = matches!(&input, phoenix_voice::media::camera::Input::Device(dev) if !std::path::Path::new(dev).exists());
+            #[cfg(windows)]
+            let missing = false;
+            if missing {
+                Err(super::MediaFailure::NoDevice)
+            } else {
+                let (width, height, fps) = CAMERA_SIZE;
+                let params = phoenix_voice::media::camera::CaptureParams { width, height, fps, bitrate: 0 };
+                phoenix_voice::media::camera::Camera::start_with_factory(
+                    input,
+                    params,
+                    false,
+                    |_| Ok(Box::new(PreviewOnly) as Box<dyn phoenix_voice::media::VideoEncoder>),
+                    |_| {},
+                )
+                .map_err(|e| {
+                    if e.to_string().contains("no video capture device") {
+                        super::MediaFailure::NoDevice
+                    } else {
+                        super::MediaFailure::Other(e.to_string())
+                    }
+                })
+            }
+        };
+        let mut t = video_test().lock();
+        if !matches!(*t, VideoTest::Starting { token: current } if current == token) {
+            drop(t);
+            if let Ok(camera) = result {
+                std::thread::spawn(move || camera.stop());
+            }
+            return;
+        }
+        match result {
+            Ok(camera) => {
+                let now = std::time::Instant::now();
+                *t = VideoTest::Running { camera, seen: now, started: now };
+                drop(t);
+                watch_video_test();
+            }
+            Err(failure) => {
+                *t = VideoTest::Failed(failure);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        let mut t = video_test().lock();
+        if matches!(*t, VideoTest::Starting { token: current } if current == token) {
+            *t = VideoTest::Failed(super::MediaFailure::Other(e.to_string()));
         }
     }
 }
@@ -481,6 +569,7 @@ pub fn restart_video_test() {
                 std::thread::spawn(move || camera.stop());
                 true
             }
+            VideoTest::Starting { .. } => true,
             other => {
                 *t = other;
                 false
@@ -493,7 +582,7 @@ pub fn restart_video_test() {
 }
 
 pub fn video_test_running() -> bool {
-    matches!(*video_test().lock(), VideoTest::Running { .. })
+    matches!(*video_test().lock(), VideoTest::Starting { .. } | VideoTest::Running { .. })
 }
 
 pub fn take_video_test_failure() -> Option<super::MediaFailure> {
@@ -515,6 +604,8 @@ pub fn video_test_frame() -> Option<phoenix_voice::media::VideoFrame> {
 }
 
 fn stop_camera(st: &mut State) {
+    st.camera_starting = false;
+    st.camera_token = st.camera_token.wrapping_add(1);
     if let Some(c) = st.camera.take() {
         std::thread::spawn(move || c.stop());
     }
@@ -539,39 +630,111 @@ fn screen_failed(st: &State, failure: super::MediaFailure) {
 
 const CAMERA_FIRST_FRAME: std::time::Duration = std::time::Duration::from_secs(8);
 
+fn effective_mute(muted: bool, deaf: bool) -> bool {
+    muted || deaf || phoenix_voice::audio::fake_deafen()
+}
+
+fn wire_deaf(deaf: bool) -> bool {
+    deaf || phoenix_voice::audio::fake_deafen()
+}
+
+fn local_deaf(deaf: bool) -> bool {
+    deaf && !phoenix_voice::audio::fake_deafen()
+}
+
+pub fn sync_fake_deafen() {
+    let m = manager();
+    let st = m.state.lock();
+    let mute = effective_mute(st.muted, st.deafened);
+    m.control.set_muted(mute);
+    m.control.set_deafened(local_deaf(st.deafened));
+    if let (Some(gw), Some(t)) = (st.gw.as_ref(), st.target) {
+        let _ = gw.update_voice_state_video(
+            t.guild.map(Snowflake),
+            Some(Snowflake(t.channel)),
+            mute,
+            wire_deaf(st.deafened),
+            st.camera_on,
+        );
+    }
+}
+
 fn start_camera(st: &mut State) {
-    if st.camera.is_some() {
+    if st.camera.is_some() || st.camera_starting {
         return;
     }
     let Some(r) = st.running.as_ref() else { return };
     let conn = r.conn.clone();
     let device = st.camera_device.clone().or_else(|| super::prefs::prefs().lock().camera_device.clone());
-    let input = phoenix_voice::media::camera::Input::from_name(device.as_deref());
-    if !phoenix_voice::media::ffmpeg::available() {
-        camera_failed(st, super::MediaFailure::NoFfmpeg);
-        return;
-    }
-    #[cfg(not(windows))]
-    if let phoenix_voice::media::camera::Input::Device(dev) = &input
-        && !std::path::Path::new(dev).exists()
-    {
-        camera_failed(st, super::MediaFailure::NoDevice);
-        return;
-    }
-    let (w, h, fps) = CAMERA_SIZE;
-    conn.video(phoenix_voice::connection::VideoOut::Start { width: w, height: h, fps, bitrate: phoenix_voice::connection::CAMERA_MAX_BITRATE });
-    let sink = conn.clone();
-    match phoenix_voice::media::camera::Camera::start(input, w, h, fps, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))) {
-        Ok(c) => {
-            conn.forward_keyframe_requests(c.keyframe_flag());
-            watch_first_frame(c.preview.clone());
-            st.camera = Some(c);
+    let generation = st.generation;
+    st.camera_starting = true;
+    st.camera_token = st.camera_token.wrapping_add(1);
+    let token = st.camera_token;
+    let spawned = std::thread::Builder::new().name("phoenix-camera-start".into()).spawn(move || {
+        let result = if !phoenix_voice::media::ffmpeg::available() {
+            Err(super::MediaFailure::NoFfmpeg)
+        } else {
+            let input = phoenix_voice::media::camera::Input::from_name(device.as_deref());
+            #[cfg(not(windows))]
+            let missing = matches!(&input, phoenix_voice::media::camera::Input::Device(dev) if !std::path::Path::new(dev).exists());
+            #[cfg(windows)]
+            let missing = false;
+            if missing {
+                Err(super::MediaFailure::NoDevice)
+            } else {
+                let (w, h, fps) = CAMERA_SIZE;
+                conn.video(phoenix_voice::connection::VideoOut::Start {
+                    width: w,
+                    height: h,
+                    fps,
+                    bitrate: phoenix_voice::connection::CAMERA_MAX_BITRATE,
+                });
+                let sink = conn.clone();
+                phoenix_voice::media::camera::Camera::start(input, w, h, fps, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))).map_err(|e| {
+                    if e.to_string().contains("no video capture device") {
+                        super::MediaFailure::NoDevice
+                    } else {
+                        super::MediaFailure::Other(e.to_string())
+                    }
+                })
+            }
+        };
+        let mut st = manager().state.lock();
+        if st.generation != generation || st.camera_token != token || !st.camera_on {
+            if st.generation == generation && st.camera_token == token {
+                st.camera_starting = false;
+            }
+            drop(st);
+            if let Ok(c) = result {
+                std::thread::spawn(move || c.stop());
+                conn.video(phoenix_voice::connection::VideoOut::Stop);
+            }
+            return;
         }
-        Err(e) => {
-            conn.video(phoenix_voice::connection::VideoOut::Stop);
-            let failure = if e.to_string().contains("no video capture device") { super::MediaFailure::NoDevice } else { super::MediaFailure::Other(e.to_string()) };
-            camera_failed(st, failure);
+        st.camera_starting = false;
+        match result {
+            Ok(c) => {
+                conn.forward_keyframe_requests(c.keyframe_flag());
+                watch_first_frame(c.preview.clone());
+                st.camera = Some(c);
+                if let (Some(gw), Some(t)) = (st.gw.as_ref(), st.target) {
+                    let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), effective_mute(st.muted, st.deafened), wire_deaf(st.deafened), true);
+                }
+            }
+            Err(failure) => {
+                conn.video(phoenix_voice::connection::VideoOut::Stop);
+                st.camera_on = false;
+                if let (Some(gw), Some(t)) = (st.gw.as_ref(), st.target) {
+                    let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), effective_mute(st.muted, st.deafened), wire_deaf(st.deafened), false);
+                }
+                camera_failed(&st, failure);
+            }
         }
+    });
+    if let Err(e) = spawned {
+        st.camera_starting = false;
+        st.camera_on = false;
+        camera_failed(st, super::MediaFailure::Other(e.to_string()));
     }
 }
 
@@ -591,7 +754,7 @@ fn watch_first_frame(preview: phoenix_voice::media::camera::Preview) {
         st.camera_on = false;
         stop_camera(&mut st);
         if let (Some(gw), Some(t)) = (st.gw.as_ref(), st.target) {
-            let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), st.muted, st.deafened, false);
+            let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), effective_mute(st.muted, st.deafened), wire_deaf(st.deafened), false);
         }
         camera_failed(&st, super::MediaFailure::NoDevice);
     });
@@ -602,6 +765,8 @@ fn watch_first_frame(preview: phoenix_voice::media::camera::Preview) {
 
 fn stop(st: &mut State) {
     st.camera_on = false;
+    st.camera_starting = false;
+    st.camera_token = st.camera_token.wrapping_add(1);
     manager().control.clear_priority_speakers();
     remote().lock().clear();
     stop_own_stream(st, None);
@@ -620,6 +785,8 @@ fn stop(st: &mut State) {
 }
 
 fn start_engine(control: &Arc<AudioControl>, st: &State, out_tx: mpsc::UnboundedSender<AudioOut>) -> Option<AudioEngine> {
+    control.set_muted(effective_mute(st.muted, st.deafened));
+    control.set_deafened(local_deaf(st.deafened));
     control.reset_input_detection();
     control.set_input_watch(st.emit.clone().map(|emit| -> Arc<phoenix_voice::audio::InputWatchHook> { Arc::new(move |d| ui(&emit, VoiceUiEvent::InputDetected(d))) }));
     match AudioEngine::start(control.clone(), st.input.clone(), st.output.clone(), out_tx) {
@@ -652,14 +819,14 @@ impl VoiceManager {
         stop(&mut st);
         let Some(ch) = channel else {
             if let Some(t) = begin_join(&mut st, None) {
-                gw.update_voice_state(t.guild.map(Snowflake), None, st.muted, st.deafened).map_err(|e| e.to_string())?;
+                gw.update_voice_state(t.guild.map(Snowflake), None, effective_mute(st.muted, st.deafened), wire_deaf(st.deafened)).map_err(|e| e.to_string())?;
             }
             ui(emit, VoiceUiEvent::Status(VoiceStatus::Idle));
             return Ok(());
         };
         let guild = cache.channel(Snowflake(ch)).and_then(|c| c.guild_id).map(|g| g.0);
         begin_join(&mut st, Some(Target { guild, channel: ch }));
-        gw.update_voice_state(guild.map(Snowflake), Some(Snowflake(ch)), st.muted, st.deafened).map_err(|e| e.to_string())?;
+        gw.update_voice_state(guild.map(Snowflake), Some(Snowflake(ch)), effective_mute(st.muted, st.deafened), wire_deaf(st.deafened)).map_err(|e| e.to_string())?;
         ui(emit, VoiceUiEvent::Status(VoiceStatus::AwaitingEndpoint));
         Ok(())
     }
@@ -885,12 +1052,13 @@ impl VoiceManager {
         match c {
             VoiceControl::SetMute(m) => {
                 st.muted = m;
-                self.control.set_muted(m);
+                self.control.set_muted(effective_mute(m, st.deafened));
                 resend = true;
             }
             VoiceControl::SetDeaf(d) => {
                 st.deafened = d;
-                self.control.set_deafened(d);
+                self.control.set_muted(effective_mute(st.muted, d));
+                self.control.set_deafened(local_deaf(d));
                 resend = true;
             }
             VoiceControl::SetInputDevice(d) => {
@@ -926,10 +1094,10 @@ impl VoiceManager {
             VoiceControl::SetCameraDevice(d) => {
                 let changed = st.camera_device != d;
                 st.camera_device = d;
-                if changed && st.camera.is_some() {
+                if changed && (st.camera.is_some() || st.camera_starting) {
                     stop_camera(&mut st);
                     start_camera(&mut st);
-                    if st.camera.is_none() {
+                    if st.camera.is_none() && !st.camera_starting {
                         st.camera_on = false;
                         resend = true;
                     }
@@ -939,11 +1107,16 @@ impl VoiceManager {
                 st.camera_on = on && st.target.is_some();
                 if st.camera_on {
                     start_camera(&mut st);
-                    st.camera_on = st.camera.is_some();
+                    if st.camera.is_none() && !st.camera_starting {
+                        st.camera_on = false;
+                        resend = true;
+                    } else if st.camera.is_some() {
+                        resend = true;
+                    }
                 } else {
                     stop_camera(&mut st);
+                    resend = true;
                 }
-                resend = true;
             }
             VoiceControl::StartStream { source, resolution, fps, sound } => start_own_stream(&mut st, source, resolution, fps, sound),
             VoiceControl::UpdateStreamQuality { resolution, fps, sound } => update_own_stream(&mut st, resolution, fps, sound),
@@ -969,7 +1142,7 @@ impl VoiceManager {
         if resend
             && let (Some(gw), Some(t)) = (gw, st.target)
         {
-            let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), st.muted, st.deafened, st.camera_on);
+            let _ = gw.update_voice_state_video(t.guild.map(Snowflake), Some(Snowflake(t.channel)), effective_mute(st.muted, st.deafened), wire_deaf(st.deafened), st.camera_on);
         }
         if restart && st.running.is_some() {
             let Some(r) = st.running.as_ref() else { return };
@@ -1068,20 +1241,34 @@ fn start_own_stream(st: &mut State, source: super::StreamSource, resolution: u32
         conn: None,
         capture: None,
         input: None,
+        input_spec: match &source {
+            super::StreamSource::TestPattern => Some(OwnInputSpec::TestPattern),
+            #[cfg(windows)]
+            super::StreamSource::Camera(name) => Some(OwnInputSpec::Camera(name.clone())),
+            #[cfg(windows)]
+            super::StreamSource::Selected { target, .. } => Some(OwnInputSpec::Selected(*target)),
+            super::StreamSource::Portal(_) => None,
+        },
         size: None,
         #[cfg(target_os = "linux")]
         portal: None,
         preview_failed: None,
         stats: Default::default(),
-        sound_source: if source == super::StreamSource::TestPattern {
-            phoenix_voice::media::soundshare::Source::Tone
-        } else {
-            phoenix_voice::media::soundshare::Source::Monitor
+        sound_source: match &source {
+            super::StreamSource::TestPattern => phoenix_voice::media::soundshare::Source::Tone,
+            #[cfg(windows)]
+            super::StreamSource::Selected { target: phoenix_voice::media::desktop::Target::Window { pid, .. }, .. } if *pid > 0 => {
+                phoenix_voice::media::soundshare::Source::Process(*pid)
+            }
+            _ => phoenix_voice::media::soundshare::Source::Monitor,
         },
-        sound: sound.then_some(if source == super::StreamSource::TestPattern {
-            phoenix_voice::media::soundshare::Source::Tone
-        } else {
-            phoenix_voice::media::soundshare::Source::Monitor
+        sound: sound.then_some(match &source {
+            super::StreamSource::TestPattern => phoenix_voice::media::soundshare::Source::Tone,
+            #[cfg(windows)]
+            super::StreamSource::Selected { target: phoenix_voice::media::desktop::Target::Window { pid, .. }, .. } if *pid > 0 => {
+                phoenix_voice::media::soundshare::Source::Process(*pid)
+            }
+            _ => phoenix_voice::media::soundshare::Source::Monitor,
         }),
         audio_tx: None,
         soundshare: None,
@@ -1149,8 +1336,7 @@ fn start_own_stream(st: &mut State, source: super::StreamSource, resolution: u32
 
 fn send_stream_create(st: &State) {
     let (Some(t), Some(gw)) = (st.target, st.gw.as_ref()) else { return };
-    let Some(g) = t.guild else { return };
-    if let Err(e) = gw.stream_create(Snowflake(g), Snowflake(t.channel), st.region.as_deref()) {
+    if let Err(e) = gw.stream_create(t.guild.map(Snowflake), Snowflake(t.channel), st.region.as_deref()) {
         stream_ui(st, super::StreamUiEvent::Failed(e.to_string()));
     }
 }
@@ -1246,6 +1432,17 @@ fn on_stream_server(st: &mut State, me: u64, su: &phoenix_api::gateway::events::
     if own {
         let Some(o) = st.own.as_mut() else { return };
         let Some(server_id) = o.rtc_server_id.clone() else { return };
+        if let Some(c) = o.capture.take() {
+            std::thread::spawn(move || c.stop());
+        }
+        if let Some(s) = o.soundshare.take() {
+            std::thread::spawn(move || drop(s));
+        }
+        if o.input.is_none()
+            && let Some(spec) = o.input_spec.as_ref()
+        {
+            o.input = Some(spec.to_input());
+        }
         if let Some(c) = o.conn.take() {
             c.close();
         }
@@ -1254,7 +1451,6 @@ fn on_stream_server(st: &mut State, me: u64, su: &phoenix_api::gateway::events::
         let (audio_tx, audio_rx) = mpsc::unbounded_channel();
         let (conn, events) = connection::connect(VoiceConfig { info, channel_id: st.target.map_or(0, |t| t.channel), user_id: me, persistent_key: crate::hooks::dave_key() }, audio_rx, Box::new(|_: connection::AudioIn| {}));
         o.conn = Some(conn);
-        o.soundshare = None;
         o.audio_tx = Some(audio_tx);
         tokio::spawn(own_stream_events(generation, su.stream_key.clone(), events));
         return;
@@ -1318,14 +1514,33 @@ async fn own_stream_events(generation: u64, key: String, mut events: mpsc::Unbou
         }
         match ev {
             VoiceEvent::Connected { .. } => {
-                start_capture(&mut st);
-                if st.own.as_ref().is_some_and(|o| o.capture.is_some()) {
-                    stream_ui(&st, super::StreamUiEvent::Live(Some(key.clone())));
-                    let k = key.clone();
-                    std::thread::Builder::new()
-                        .name("phoenix-stream-preview".into())
-                        .spawn(move || preview_loop(generation, k))
-                        .ok();
+                if let Some(o) = st.own.as_ref()
+                    && let (Some(conn), Some(cap)) = (o.conn.as_ref(), o.capture.as_ref())
+                {
+                    let (w, h) = super::stream::frame_size(o.resolution, o.size);
+                    let fps = o.fps.max(5);
+                    let bitrate = super::stream::bitrate(o.resolution, fps);
+                    conn.video(phoenix_voice::connection::VideoOut::Start { width: w, height: h, fps, bitrate });
+                    if o.resolution == 0 {
+                        conn.video(phoenix_voice::connection::VideoOut::Update {
+                            width: w,
+                            height: h,
+                            fps,
+                            bitrate,
+                            source_resolution: true,
+                        });
+                    }
+                    conn.forward_keyframe_requests(cap.keyframe_flag());
+                } else {
+                    start_capture(&mut st);
+                    if st.own.as_ref().is_some_and(|o| o.capture.is_some()) {
+                        stream_ui(&st, super::StreamUiEvent::Live(Some(key.clone())));
+                        let k = key.clone();
+                        std::thread::Builder::new()
+                            .name("phoenix-stream-preview".into())
+                            .spawn(move || preview_loop(generation, k))
+                            .ok();
+                    }
                 }
             }
             VoiceEvent::Stats(s) => {
@@ -1358,6 +1573,15 @@ fn start_capture(st: &mut State) {
     let fps = o.fps.max(5);
     let bitrate = super::stream::bitrate(o.resolution, fps);
     conn.video(phoenix_voice::connection::VideoOut::Start { width: w, height: h, fps, bitrate });
+    if o.resolution == 0 {
+        conn.video(phoenix_voice::connection::VideoOut::Update {
+            width: w,
+            height: h,
+            fps,
+            bitrate,
+            source_resolution: true,
+        });
+    }
     let sink = conn.clone();
     if let (Some(src), Some(tx)) = (o.sound.clone(), o.audio_tx.clone()) {
         match phoenix_voice::media::soundshare::Soundshare::start(src, tx) {
@@ -1365,7 +1589,7 @@ fn start_capture(st: &mut State) {
             Err(e) => tracing::warn!("stream audio unavailable: {e}"),
         }
     }
-    match phoenix_voice::media::camera::Camera::start_with(input, w, h, fps, bitrate, false, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))) {
+    match phoenix_voice::media::camera::Camera::start_with(input, w, h, fps, bitrate, true, move |e| sink.video(phoenix_voice::connection::VideoOut::Frame(e))) {
         Ok(c) => {
             conn.forward_keyframe_requests(c.keyframe_flag());
             o.capture = Some(c);

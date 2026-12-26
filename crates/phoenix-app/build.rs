@@ -38,7 +38,7 @@ fn res_entry(out: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
 fn icon_res(ico: &[u8]) -> Vec<u8> {
     let u16_at = |i: usize| u16::from_le_bytes([ico[i], ico[i + 1]]);
     let u32_at = |i: usize| u32::from_le_bytes([ico[i], ico[i + 1], ico[i + 2], ico[i + 3]]);
-    assert!(u16_at(0) == 0 && u16_at(2) == 1, "packaging/icons/discord-phoenix.ico is not an icon file");
+    assert!(u16_at(0) == 0 && u16_at(2) == 1, "packaging icon is not a valid .ico file");
     let count = u16_at(4);
     let mut out = Vec::new();
     res_entry(&mut out, 0, 0, 0, &[]);
@@ -58,19 +58,30 @@ fn icon_res(ico: &[u8]) -> Vec<u8> {
 }
 
 fn windows_icon() {
-    let ico = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/icons/discord-phoenix.ico");
-    println!("cargo:rerun-if-changed={ico}");
-    let Ok(bytes) = std::fs::read(ico) else { return };
-    let Ok(out_dir) = std::env::var("OUT_DIR") else { return };
-    let res = std::path::Path::new(&out_dir).join("discord-phoenix.res");
-    std::fs::write(&res, icon_res(&bytes)).expect("write the Windows icon resource");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    if target_os == "windows" && target_env == "msvc" {
-        if std::env::var("PROFILE").as_deref() == Ok("debug") {
-            println!("cargo:rustc-link-arg-bin=discord-phoenix=/STACK:33554432");
+    let is_win_msvc = target_os == "windows" && target_env == "msvc";
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+    let large_stack = matches!(profile.as_str(), "debug" | "dev-fast");
+    let out_dir = std::env::var("OUT_DIR").ok();
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+
+    for (bin, ico_name, res_name) in [
+        ("discord-phoenix", "discord-phoenix.ico", "discord-phoenix.res"),
+        ("aether", "aether.ico", "aether.res"),
+    ] {
+        let ico = format!("{manifest_dir}/../../packaging/icons/{ico_name}");
+        println!("cargo:rerun-if-changed={ico}");
+        if is_win_msvc && large_stack {
+            println!("cargo:rustc-link-arg-bin={bin}=/STACK:33554432");
         }
-        println!("cargo:rustc-link-arg-bin=discord-phoenix={}", res.display());
+        let Ok(bytes) = std::fs::read(&ico) else { continue };
+        let Some(ref out_dir) = out_dir else { continue };
+        let res = std::path::Path::new(out_dir).join(res_name);
+        std::fs::write(&res, icon_res(&bytes)).expect("write the Windows icon resource");
+        if is_win_msvc {
+            println!("cargo:rustc-link-arg-bin={bin}={}", res.display());
+        }
     }
 }
 

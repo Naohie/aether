@@ -442,6 +442,10 @@ impl AppHost for PhoenixApp {
         crate::voice::prefs::prefs().lock().user(user).video_disabled
     }
 
+    fn call_mic_muted(&self) -> bool {
+        self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen()
+    }
+
     fn channel_guild(&self, channel: Id) -> Option<Id> {
         PhoenixApp::channel_guild(self, channel)
     }

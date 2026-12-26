@@ -20,7 +20,25 @@ use crate::{Error, FRAME_SAMPLES, Result};
 const RATE: u32 = 48_000;
 const MAX_OUT_MS: usize = 120;
 const OUT_TARGET_MS: usize = 60;
+const LOW_LATENCY_MAX_OUT_MS: usize = 80;
+const LOW_LATENCY_OUT_TARGET_MS: usize = 30;
 const REOPEN_DELAY: Duration = Duration::from_millis(500);
+
+#[cfg(windows)]
+fn boost_audio_thread_priority() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(h_thread: *mut std::ffi::c_void, n_priority: i32) -> i32;
+    }
+    const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+fn boost_audio_thread_priority() {}
 
 pub fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
@@ -38,39 +56,123 @@ fn listed_inputs(route: crate::capture_guard::InputRoute, list: impl FnOnce() ->
     if route == crate::capture_guard::InputRoute::Devices { list() } else { Vec::new() }
 }
 
-fn list_input_devices() -> Vec<String> {
-    if let Some(v) = super::pulse::devices(true).filter(|v| !v.is_empty()) {
-        return v.into_iter().map(|d| d.description).collect();
+#[cfg(windows)]
+pub(crate) fn ensure_com_mta() {
+    // No-op: cpal 0.18 initializes COM as STA (COINIT_APARTMENTTHREADED) on its own;
+    // calling CoInitializeEx(COINIT_MULTITHREADED) first causes WASAPI Activate to fail
+    // with RPC_E_CHANGED_MODE (os error -2147417850).
+}
+
+#[cfg(not(windows))]
+pub(crate) fn ensure_com_mta() {}
+
+#[cfg(windows)]
+fn run_in_mta<T: Default + Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .name("phoenix-audio-enum".into())
+        .spawn(move || {
+            ensure_com_mta();
+            f()
+        })
+        .ok()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default()
+}
+
+fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
     }
+    out
+}
+
+fn enum_cpal_devices(input: bool) -> Vec<String> {
     let host = host();
-    let mut v: Vec<String> = host.input_devices().map(|d| d.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()).unwrap_or_default();
-    if let Some(n) = host.default_input_device().and_then(|d| d.description().ok().map(|d| d.name().to_string())) {
+    let mut v: Vec<String> = if input {
+        host.input_devices().map(|d| d.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()).unwrap_or_default()
+    } else {
+        host.output_devices().map(|d| d.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()).unwrap_or_default()
+    };
+    let default_name = if input { host.default_input_device() } else { host.default_output_device() }
+        .and_then(|d| d.description().ok().map(|d| d.name().to_string()));
+    if let Some(n) = default_name {
         v.retain(|x| *x != n);
         v.insert(0, n);
     }
-    v
+    dedup_preserve_order(v)
+}
+
+fn strip_windows_enum_prefix(s: &str) -> &str {
+    let trimmed = s.trim();
+    if let Some((prefix, rest)) = trimmed.split_once("- ")
+        && !prefix.is_empty()
+        && prefix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return rest.trim();
+    }
+    trimmed
+}
+
+fn match_device_name(candidate: &str, wanted: &str) -> bool {
+    if candidate == wanted {
+        return true;
+    }
+    let c_trim = candidate.trim();
+    let w_trim = wanted.trim();
+    if c_trim.eq_ignore_ascii_case(w_trim) {
+        return true;
+    }
+    let c_norm = strip_windows_enum_prefix(c_trim);
+    let w_norm = strip_windows_enum_prefix(w_trim);
+    !c_norm.is_empty() && c_norm.eq_ignore_ascii_case(w_norm)
+}
+
+fn list_input_devices() -> Vec<String> {
+    if let Some(v) = super::pulse::devices(true).filter(|v| !v.is_empty()) {
+        return dedup_preserve_order(v.into_iter().map(|d| d.description).collect());
+    }
+    #[cfg(windows)]
+    {
+        run_in_mta(|| enum_cpal_devices(true))
+    }
+    #[cfg(not(windows))]
+    {
+        enum_cpal_devices(true)
+    }
 }
 
 pub fn output_devices() -> Vec<String> {
     if let Some(v) = super::pulse::devices(false).filter(|v| !v.is_empty()) {
-        return v.into_iter().map(|d| d.description).collect();
+        return dedup_preserve_order(v.into_iter().map(|d| d.description).collect());
     }
-    let host = host();
-    let mut v: Vec<String> = host.output_devices().map(|d| d.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()).unwrap_or_default();
-    if let Some(n) = host.default_output_device().and_then(|d| d.description().ok().map(|d| d.name().to_string())) {
-        v.retain(|x| *x != n);
-        v.insert(0, n);
+    #[cfg(windows)]
+    {
+        run_in_mta(|| enum_cpal_devices(false))
     }
-    v
+    #[cfg(not(windows))]
+    {
+        enum_cpal_devices(false)
+    }
 }
 
 fn find_device(input: bool, name: Option<&str>) -> Option<Device> {
     let host = host();
     if let Some(name) = name {
-        let found = if input { host.input_devices().ok() } else { host.output_devices().ok() }
-            .and_then(|mut it| it.find(|d| d.description().is_ok_and(|d| d.name() == name)));
-        if found.is_some() {
-            return found;
+        let devices: Vec<(String, Device)> = if input { host.input_devices().ok() } else { host.output_devices().ok() }
+            .into_iter()
+            .flatten()
+            .filter_map(|d| Some((d.description().ok()?.name().to_string(), d)))
+            .collect();
+        if let Some(pos) = devices.iter().position(|(n, _)| n == name) {
+            return Some(devices.into_iter().nth(pos)?.1);
+        }
+        if let Some(pos) = devices.iter().position(|(n, _)| match_device_name(n, name)) {
+            let (matched, dev) = devices.into_iter().nth(pos)?;
+            tracing::info!(requested = name, matched = %matched, "matched audio device by normalized name");
+            return Some(dev);
         }
         if let Some(node) = super::pulse::node_for(input, name) {
             super::pulse::route_own_streams(input, node);
@@ -79,6 +181,14 @@ fn find_device(input: bool, name: Option<&str>) -> Option<Device> {
         tracing::warn!(device = name, "audio device not found, using default");
     }
     if input { host.default_input_device() } else { host.default_output_device() }
+}
+
+fn default_concrete_device(input: bool) -> Option<Device> {
+    let host = host();
+    let default_name = if input { host.default_input_device() } else { host.default_output_device() }
+        .and_then(|d| d.description().ok().map(|d| d.name().to_string()))?;
+    let iter = if input { host.input_devices().ok() } else { host.output_devices().ok() }?;
+    iter.into_iter().find(|d| d.description().is_ok_and(|d| d.name() == default_name))
 }
 
 fn pick_config(dev: &Device, input: bool) -> Option<SupportedStreamConfig> {
@@ -169,6 +279,7 @@ impl AudioEngine {
             std::thread::Builder::new()
                 .name("phoenix-audio-io".into())
                 .spawn(move || {
+                    ensure_com_mta();
                     let synthetic = matches!(input.as_deref(), Some(SYNTHETIC_INPUT | SYNTHETIC_VOICE_INPUT));
                     let tone_stop = Arc::new(AtomicBool::new(false));
                     let (istream, ifmt) = if synthetic {
@@ -302,12 +413,46 @@ pub(crate) fn open_input(name: Option<&str>, tx: std_mpsc::Sender<Vec<f32>>) -> 
         return None;
     }
     let dev = find_device(true, name)?;
-    if let Some(s) = build_input(&dev, tx.clone()) {
-        return Some(s);
+    let dev_name = dev.description().ok().map(|d| d.name().to_string());
+    if let Some((s, (rate, ch))) = build_input(&dev, tx.clone()) {
+        tracing::info!(requested = ?name, opened = ?dev_name, rate, ch, "opened microphone");
+        return Some((s, (rate, ch)));
+    }
+    if name.is_none()
+        && let Some(concrete) = default_concrete_device(true)
+    {
+        let c_name = concrete.description().ok().map(|d| d.name().to_string());
+        if let Some((s, (rate, ch))) = build_input(&concrete, tx.clone()) {
+            tracing::info!(requested = ?name, opened = ?c_name, rate, ch, "opened concrete default microphone");
+            return Some((s, (rate, ch)));
+        }
     }
     std::thread::sleep(REOPEN_DELAY);
-    tracing::info!("retrying the microphone on the default input");
-    build_input(&host().default_input_device()?, tx)
+    if name.is_some() {
+        tracing::info!(requested = ?name, "retrying requested microphone");
+        if let Some(retry_dev) = find_device(true, name) {
+            let r_name = retry_dev.description().ok().map(|d| d.name().to_string());
+            if let Some((s, (rate, ch))) = build_input(&retry_dev, tx.clone()) {
+                tracing::info!(requested = ?name, opened = ?r_name, rate, ch, "opened microphone on retry");
+                return Some((s, (rate, ch)));
+            }
+        }
+        tracing::warn!(requested = ?name, "requested microphone unavailable after retry, falling back to default");
+    } else {
+        tracing::info!("retrying the microphone on the default input");
+    }
+    if let Some(default_dev) = host().default_input_device() {
+        let d_name = default_dev.description().ok().map(|d| d.name().to_string());
+        if let Some((s, (rate, ch))) = build_input(&default_dev, tx.clone()) {
+            tracing::info!(requested = ?name, opened = ?d_name, rate, ch, "opened default microphone");
+            return Some((s, (rate, ch)));
+        }
+    }
+    let concrete = default_concrete_device(true)?;
+    let c_name = concrete.description().ok().map(|d| d.name().to_string());
+    let (s, (rate, ch)) = build_input(&concrete, tx)?;
+    tracing::info!(requested = ?name, opened = ?c_name, rate, ch, "opened concrete default microphone");
+    Some((s, (rate, ch)))
 }
 
 fn build_input(dev: &Device, tx: std_mpsc::Sender<Vec<f32>>) -> Option<(InputStream, (u32, usize))> {
@@ -341,8 +486,18 @@ fn build_input(dev: &Device, tx: std_mpsc::Sender<Vec<f32>>) -> Option<(InputStr
 }
 
 pub fn open_loopback(tx: std_mpsc::Sender<Vec<f32>>) -> Option<(Stream, u32)> {
-    let dev = host().default_output_device()?;
-    let sc = dev.default_output_config().ok()?;
+    ensure_com_mta();
+    let Some(dev) = host().default_output_device() else {
+        tracing::warn!("no default output device for loopback");
+        return None;
+    };
+    let sc = match dev.default_output_config() {
+        Ok(sc) => sc,
+        Err(e) => {
+            tracing::warn!(error = %e, "default output config unavailable for loopback");
+            return None;
+        }
+    };
     let fmt = sc.sample_format();
     let cfg: StreamConfig = sc.into();
     let ch = cfg.channels as usize;
@@ -356,7 +511,7 @@ pub fn open_loopback(tx: std_mpsc::Sender<Vec<f32>>) -> Option<(Stream, u32)> {
             err,
             None,
         ),
-        _ => dev.build_input_stream(
+        SampleFormat::I16 => dev.build_input_stream(
             cfg,
             move |d: &[i16], _: &_| {
                 let f: Vec<f32> = d.iter().map(|s| *s as f32 / 32768.0).collect();
@@ -365,6 +520,28 @@ pub fn open_loopback(tx: std_mpsc::Sender<Vec<f32>>) -> Option<(Stream, u32)> {
             err,
             None,
         ),
+        SampleFormat::I32 => dev.build_input_stream(
+            cfg,
+            move |d: &[i32], _: &_| {
+                let f: Vec<f32> = d.iter().map(|s| *s as f32 / 2_147_483_648.0).collect();
+                let _ = tx.send(convert_channels(&f, ch, 2));
+            },
+            err,
+            None,
+        ),
+        SampleFormat::U16 => dev.build_input_stream(
+            cfg,
+            move |d: &[u16], _: &_| {
+                let f: Vec<f32> = d.iter().map(|s| (*s as f32 - 32768.0) / 32768.0).collect();
+                let _ = tx.send(convert_channels(&f, ch, 2));
+            },
+            err,
+            None,
+        ),
+        other => {
+            tracing::warn!(format = ?other, "unsupported loopback sample format");
+            return None;
+        }
     };
     let stream = stream.map_err(|e| tracing::warn!(error = %e, "open the output loopback")).ok()?;
     stream.play().map_err(|e| tracing::warn!(error = %e, "start the output loopback")).ok()?;
@@ -376,9 +553,30 @@ fn open_output(name: Option<&str>, q: Arc<Mutex<VecDeque<f32>>>) -> Option<(Stre
     if let Some(s) = build_output(&dev, q.clone()) {
         return Some(s);
     }
+    if name.is_none()
+        && let Some(concrete) = default_concrete_device(false)
+        && let Some(s) = build_output(&concrete, q.clone())
+    {
+        return Some(s);
+    }
     std::thread::sleep(REOPEN_DELAY);
-    tracing::info!("retrying the speakers on the default output");
-    build_output(&host().default_output_device()?, q)
+    if name.is_some() {
+        tracing::info!(requested = ?name, "retrying requested output device");
+        if let Some(retry_dev) = find_device(false, name)
+            && let Some(s) = build_output(&retry_dev, q.clone())
+        {
+            return Some(s);
+        }
+        tracing::warn!(requested = ?name, "requested output device unavailable after retry, falling back to default");
+    } else {
+        tracing::info!("retrying the speakers on the default output");
+    }
+    if let Some(default_dev) = host().default_output_device()
+        && let Some(s) = build_output(&default_dev, q.clone())
+    {
+        return Some(s);
+    }
+    build_output(&default_concrete_device(false)?, q)
 }
 
 fn build_output(dev: &Device, q: Arc<Mutex<VecDeque<f32>>>) -> Option<(Stream, (u32, usize))> {
@@ -448,11 +646,15 @@ impl Processor {
         self.chain.configure(settings);
         let krisp_vad = self.chain.process(frame);
         let db = level_db(frame);
+        let gate_db = if settings.agc { self.chain.last_pre_agc_db() } else { db };
         self.gate.automatic = control.gate_automatic();
         self.gate.threshold_db = control.gate_threshold_db();
-        let level_open = self.gate.process(db);
+        let level_open = self.gate.process(gate_db);
         let vad = match krisp_vad {
-            Some(p) if control.vad_use_krisp() && control.gate_automatic() => self.krisp_gate.process(p, KrispGate::threshold(settings.agc)),
+            Some(p) if control.vad_use_krisp() && control.gate_automatic() => {
+                let effective_p = if gate_db < -50.0 { 0.0 } else { p };
+                self.krisp_gate.process(effective_p, KrispGate::threshold(settings.agc))
+            }
             _ => level_open,
         };
         let open = if control.push_to_talk() {
@@ -466,7 +668,8 @@ impl Processor {
         } else {
             vad
         };
-        (db, open)
+        let meter_db = if open || !settings.agc { db } else { gate_db };
+        (meter_db, open)
     }
 }
 
@@ -478,6 +681,7 @@ fn encode_loop(
     out: mpsc::UnboundedSender<AudioOut>,
     mut proc: Processor,
 ) {
+    boost_audio_thread_priority();
     let Ok(mut enc) = OpusEncoder::new(false, 64_000) else {
         tracing::warn!("opus encoder unavailable");
         return;
@@ -505,7 +709,9 @@ fn encode_loop(
             }
             let (db, open) = proc.process(&control, &mut frame);
             control.set_input_level_db(db);
-            let send = open && !control.muted() && !control.deafened() && !control.mic_test_active();
+            let muted = control.muted() || control.deafened() || super::fake_deafen();
+            super::set_live_input_level_db(if muted { -100.0 } else { db });
+            let send = open && !muted && !control.mic_test_active();
             control.set_transmitting(send);
             frames += 1;
             sent += u64::from(send);
@@ -519,6 +725,7 @@ fn encode_loop(
             };
             if out.send(msg).is_err() {
                 control.set_transmitting(false);
+                super::set_live_input_level_db(-100.0);
                 return;
             }
             if log && last_log.elapsed() >= Duration::from_secs(5) {
@@ -541,6 +748,22 @@ fn encode_loop(
         }
     }
     control.set_transmitting(false);
+    super::set_live_input_level_db(-100.0);
+}
+
+fn apply_mic_test_gate(frame: &[f32], gate_open: bool, gate_gain: &mut f32, output_gain: f32) -> Vec<f32> {
+    const ATTACK_STEP: f32 = 1.0 / 240.0; // ~5 ms fade-in at 48 kHz
+    const RELEASE_STEP: f32 = 1.0 / 720.0; // ~15 ms fade-out at 48 kHz
+    let mut out = Vec::with_capacity(frame.len());
+    for &s in frame {
+        if gate_open {
+            *gate_gain = (*gate_gain + ATTACK_STEP).min(1.0);
+        } else {
+            *gate_gain = (*gate_gain - RELEASE_STEP).max(0.0);
+        }
+        out.push(s * *gate_gain * output_gain);
+    }
+    out
 }
 
 pub struct MicTest {
@@ -580,6 +803,7 @@ impl MicTest {
             std::thread::Builder::new()
                 .name("phoenix-mictest-io".into())
                 .spawn(move || {
+                    ensure_com_mta();
                     let (istream, ifmt) = open_input(input.as_deref(), cap_tx).unzip();
                     let (ostream, ofmt) = if loopback { open_output(output.as_deref(), oq).unzip() } else { (None, None) };
                     let _ = ready_tx.send((ifmt, ofmt));
@@ -612,6 +836,7 @@ impl MicTest {
                     let mut proc = Processor::default();
                     let mut pending = Vec::with_capacity(FRAME_SAMPLES * 4);
                     let mut buf = Vec::new();
+                    let mut gate_gain = 0.0f32;
                     while !s2.load(Ordering::Relaxed) {
                         let Ok(chunk) = cap_rx.recv_timeout(Duration::from_millis(200)) else { continue };
                         rs_in.process(&chunk, &mut pending);
@@ -622,7 +847,7 @@ impl MicTest {
                             o2.store(gate_open, Ordering::Relaxed);
                             if let Some((rs, ch, cap)) = rs_out.as_mut() {
                                 let g = control.output_gain();
-                                let f: Vec<f32> = frame.iter().map(|s| s * g).collect();
+                                let f = apply_mic_test_gate(&frame, gate_open, &mut gate_gain, g);
                                 let f = convert_channels(&f, 1, *ch);
                                 buf.clear();
                                 rs.process(&f, &mut buf);
@@ -675,15 +900,21 @@ fn mix_loop(
     ch: usize,
     tap: RenderTap,
 ) {
+    boost_audio_thread_priority();
     let mut rs = Resampler::new(RATE, rate, ch);
-    let cap = rate as usize * ch * MAX_OUT_MS / 1000;
-    let target = rate as usize * ch * OUT_TARGET_MS / 1000;
     let log = std::env::var_os("PHOENIX_SOUND_LOG").is_some();
     let mut last_log = Instant::now();
     let mut underruns = 0u64;
     let mut buf = Vec::with_capacity(FRAME_SAMPLES * 4);
     let effects = super::effects::EngineOutput::attach();
     while !stop.load(Ordering::Relaxed) {
+        let (target_ms, max_ms, sleep_ms) = if super::low_latency_mode() {
+            (LOW_LATENCY_OUT_TARGET_MS, LOW_LATENCY_MAX_OUT_MS, 2u64)
+        } else {
+            (OUT_TARGET_MS, MAX_OUT_MS, 5u64)
+        };
+        let cap = rate as usize * ch * max_ms / 1000;
+        let target = rate as usize * ch * target_ms / 1000;
         let queued = lock(&q).len();
         if queued == 0 {
             underruns += 1;
@@ -692,6 +923,7 @@ fn mix_loop(
         while pending < target && !stop.load(Ordering::Relaxed) {
             let mut mixed = lock(&mixer).mix_frame(&control);
             effects.mix_into(&mut mixed);
+            super::set_live_output_level_db(level_db(&mixed));
             let ahead_ms = (pending * 1000 / (rate as usize * ch).max(1)) as u32;
             let frame = convert_channels(&mixed, 2, ch);
             buf.clear();
@@ -731,13 +963,25 @@ fn mix_loop(
             );
             m.reset_peaks();
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(sleep_ms));
     }
+    super::set_live_output_level_db(-100.0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_name_matching_handles_case_whitespace_and_windows_prefix() {
+        assert!(match_device_name("Headset Microphone (HyperX)", "Headset Microphone (HyperX)"));
+        assert!(match_device_name("  headset microphone (hyperx) ", "Headset Microphone (HyperX)"));
+        assert!(match_device_name("2- Headset Microphone (HyperX)", "Headset Microphone (HyperX)"));
+        assert!(match_device_name("Headset Microphone (HyperX)", "3- headset microphone (hyperx)"));
+        assert!(!match_device_name("Microphone (USB2.0 Camera)", "Headset Microphone (HyperX)"));
+        assert_eq!(strip_windows_enum_prefix("2- Headset Microphone"), "Headset Microphone");
+        assert_eq!(strip_windows_enum_prefix("usb- mic"), "usb- mic");
+    }
 
     #[test]
     fn no_input_listing_unless_devices_are_allowed() {
@@ -786,5 +1030,41 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         drop(capture_tx);
         encoder.join().unwrap();
+    }
+
+    #[test]
+    fn mic_test_gate_silences_closed_frames_and_passes_open_frames() {
+        let input = vec![0.5f32; FRAME_SAMPLES];
+        let mut gain = 0.0f32;
+
+        let closed = apply_mic_test_gate(&input, false, &mut gain, 1.0);
+        assert!(closed.iter().all(|&s| s == 0.0));
+        assert_eq!(gain, 0.0);
+
+        let opened = apply_mic_test_gate(&input, true, &mut gain, 1.0);
+        assert!(opened[0] > 0.0 && opened[0] < opened[240]);
+        assert!((opened[opened.len() - 1] - 0.5).abs() < 1e-6);
+        assert_eq!(gain, 1.0);
+
+        let closing = apply_mic_test_gate(&input, false, &mut gain, 1.0);
+        assert!(closing[0] < 0.5 && closing[0] > closing[360]);
+        assert_eq!(closing[closing.len() - 1], 0.0);
+        assert_eq!(gain, 0.0);
+    }
+
+    #[test]
+    fn processor_krisp_gate_ignores_quiet_noise_even_with_agc() {
+        use super::super::processing::SyntheticNoise;
+        let control = AudioControl::default();
+        let mut proc = Processor::default();
+        let mut noise = SyntheticNoise::new(-55.0, 0x4321);
+        let mut frame = vec![0.0f32; FRAME_SAMPLES];
+        for i in 0..20 {
+            noise.fill(&mut frame);
+            let (_, open) = proc.process(&control, &mut frame);
+            if i >= 5 {
+                assert!(!open, "gate opened on quiet noise at frame {i}");
+            }
+        }
     }
 }

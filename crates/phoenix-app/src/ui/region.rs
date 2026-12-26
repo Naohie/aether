@@ -67,11 +67,17 @@ impl Regions {
     }
 
     pub fn rail(&self) -> AnyElement {
+        if phoenix_chat_ui::bobor::zen_mode() {
+            return div().into_any_element();
+        }
         let w = crate::theme::m::server_bar_w();
         place(&self.rail, StyleRefinement::default().w(crate::theme::z(w)).flex_none().h_full())
     }
 
     pub fn sidebar(&self) -> AnyElement {
+        if phoenix_chat_ui::bobor::zen_mode() {
+            return div().into_any_element();
+        }
         let w = crate::ui::sidebar_resize::width() + crate::theme::m::sidebar_extra_w();
         place(&self.sidebar, StyleRefinement::default().w(crate::theme::z(w)).flex_none().h_full())
     }
@@ -85,6 +91,9 @@ impl Regions {
     }
 
     pub fn members(&self) -> AnyElement {
+        if phoenix_chat_ui::bobor::zen_mode() {
+            return div().into_any_element();
+        }
         let w = crate::theme::z(crate::theme::m::member_list_w() + phoenix_ui_kit::viewport::hairline_css());
         place(&self.members, StyleRefinement::default().w(w).flex_none().h_full())
     }
@@ -104,6 +113,9 @@ impl Regions {
     }
 
     pub fn panels(&self) -> AnyElement {
+        if phoenix_chat_ui::bobor::zen_mode() {
+            return div().into_any_element();
+        }
         let id = self.panels.entity_id();
         USED.with_borrow_mut(|u| u.push(id));
         self.panels.clone().cached_fit(crate::ui::sidebar::panels_frame(StyleRefinement::default())).into_any_element()
@@ -173,9 +185,39 @@ impl Render for Region {
         let kind = self.kind;
         let el = app.update(cx, |app, cx| match kind {
             Kind::Rail => crate::ui::server_bar::render(app, cx).into_any_element(),
-            Kind::Sidebar => crate::ui::sidebar::render(app, cx),
-            Kind::Pane => div().size_full().flex().child(crate::ui::home::main_pane(app, window, cx)).into_any_element(),
-            Kind::Messages => crate::ui::chat::message_list(app, cx),
+            Kind::Sidebar => phoenix_ui_kit::hover::ios_enter(
+                "sidebar-enter",
+                app.sel.guild.map_or(0, |g| g.0),
+                12.0,
+                260,
+                div().size_full().child(crate::ui::sidebar::render(app, cx)),
+            ),
+            Kind::Pane => {
+                let is_call = crate::ui::call_view::active(app) || phoenix_voice_ui::call_access::lobby_channel(app).is_some();
+                let is_non_chat = is_call
+                    || crate::ui::discovery::current().is_some()
+                    || (app.sel.guild.is_none() && app.nav.home != crate::ui::home::data::HomeView::Dm);
+                let pane = div().size_full().flex().child(crate::ui::home::main_pane(app, window, cx));
+                if is_non_chat {
+                    let pane_key = (app.sel.guild.map_or(0, |g| g.0)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        ^ app.sel.channel.map_or(0, |c| c.0)
+                        ^ ((app.nav.home as u64) << 40);
+                    phoenix_ui_kit::hover::ios_enter("main-pane-enter", pane_key, 14.0, 260, pane)
+                } else {
+                    pane.into_any_element()
+                }
+            }
+            Kind::Messages => {
+                let key = (app.sel.guild.map_or(0, |g| g.0)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ app.sel.channel.map_or(0, |c| c.0);
+                phoenix_ui_kit::hover::ios_enter(
+                    "chat-pane-enter",
+                    key,
+                    16.0,
+                    280,
+                    div().size_full().child(crate::ui::chat::message_list(app, cx)),
+                )
+            }
             Kind::Members => crate::ui::members::render(app, cx).into_any_element(),
             Kind::Header => phoenix_chat_ui::header::header(app, cx, false).into_any_element(),
             Kind::Composer => fit_style(div()).child(crate::ui::chat::composer::render(app, window, cx)).into_any_element(),

@@ -8,6 +8,14 @@ description = "Discord Phoenix - native GPUI desktop client (UI shell)"
 name = "discord-phoenix"
 path = "src/main.rs"
 
+[[bin]]
+name = "bobor-discord"
+path = "src/main.rs"
+
+[[bin]]
+name = "aether"
+path = "src/main.rs"
+
 [lib]
 name = "phoenix_app"
 path = "src/lib.rs"

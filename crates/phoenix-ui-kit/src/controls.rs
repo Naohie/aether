@@ -275,6 +275,13 @@ fn switch_body(on: bool, p: f32, reduced: bool) -> gpui::Stateful<Div> {
                         .h(z(h))
                         .rounded(z(r))
                         .bg(thumb)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::hsla(0., 0., 0., 0.28),
+                            offset: gpui::point(z(0.), z(1.5)),
+                            blur_radius: z(4.),
+                            spread_radius: z(0.),
+                            inset: false,
+                        }])
                         .when(at_rest && !reduced, |d| {
                             d.group_active(SWITCH_GROUP, move |d| d.left(z(px)).top(z(py)).w(z(pw)).h(z(ph)).rounded(z(pr)))
                                 .group_active(SWITCH_ROW, move |d| d.left(z(px)).top(z(py)).w(z(pw)).h(z(ph)).rounded(z(pr)))
@@ -368,7 +375,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> gpui::Stateful<Div> {
                 .left_0()
                 .size_full()
                 .with_animation(("phx-switch-anim", g as usize), gpui::Animation::new(std::time::Duration::from_millis(ms)), move |d, t| {
-                    d.child(switch_body(on, from + (to - from) * t, reduced))
+                    let ease = 1.0 - (1.0 - t).powi(3);
+                    d.child(switch_body(on, from + (to - from) * ease, reduced))
                 })
                 .into_any_element()
         }
@@ -626,11 +634,23 @@ fn button_with_bg(id: impl Into<ElementId>, label: impl Into<SharedString>, kind
                 k,
                 MANA_HOVER_MS,
                 crate::hover::EASE_OUT,
-                div().absolute().top(z(-hair)).left(z(-hair)).right(z(-hair)).bottom(z(-hair)).rounded(z(8.)).border(z(hair)),
+                div().absolute().top(z(-hair)).left(z(-hair)).right(z(-hair)).bottom(z(-hair)).rounded(z(12.)).border(z(hair)),
                 move |d, t| d.border_color(crate::hover::mix(c(tok(border)), c(tok(hborder)), t)),
             ))
     } else {
-        root.bg(base_bg).border_color(c(tok(border))).text_color(c(tok(fg))).hover(move |s| s.bg(c(tok(hbg))).text_color(c(tok(hfg))).border_color(c(tok(hborder))))
+        let border_col = if matches!(kind, BtnKind::Primary) { gpui::rgba(0xFFFFFF22).into() } else { c(tok(border)) };
+        root.bg(base_bg).border_color(border_col).text_color(c(tok(fg))).hover(move |s| s.bg(c(tok(hbg))).text_color(c(tok(hfg))).border_color(c(tok(hborder))))
+    };
+    let root = if matches!(kind, BtnKind::Primary) {
+        root.shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.22),
+            offset: gpui::point(z(0.), z(3.)),
+            blur_radius: z(10.),
+            spread_radius: z(0.),
+            inset: false,
+        }])
+    } else {
+        root
     };
     root.flex()
         .flex_none()
@@ -639,9 +659,9 @@ fn button_with_bg(id: impl Into<ElementId>, label: impl Into<SharedString>, kind
         .h(z(38. + hair * 2.))
         .min_w(z(100.))
         .px(z(14.67))
-        .rounded(z(8.))
+        .rounded(z(12.))
         .border(z(hair))
-        .active(move |s| s.bg(c(tok(abg))).text_color(c(tok(afg))).border_color(c(tok(aborder))))
+        .active(move |s| s.bg(c(tok(abg))).text_color(c(tok(afg))).border_color(c(tok(aborder))).opacity(0.84))
         .cursor_pointer()
         .text_size(z(16.))
         .line_height(z(20.))

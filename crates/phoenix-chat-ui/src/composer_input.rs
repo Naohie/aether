@@ -269,25 +269,32 @@ pub fn frame<H: AppHost>(f: Frame<H>, cx: &mut Context<H>) -> gpui::Div {
                 div()
                     .flex()
                     .flex_col()
-                    .rounded(z(8.))
+                    .rounded(z(16.))
                     .map(|mut d| {
                         let w: gpui::AbsoluteLength = z(COMPOSER_BORDER).into();
                         d.style().border_widths = gpui::EdgesRefinement { top: Some(w), right: Some(w), bottom: Some(w), left: Some(w) };
                         d
                     })
-                    .border_color(tk(idx::BORDER_MUTED))
+                    .border_color(gpui::rgba(0xFFFFFF18))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::hsla(0., 0., 0., 0.24),
+                        offset: gpui::point(z(0.), z(6.)),
+                        blur_radius: z(20.),
+                        spread_radius: z(0.),
+                        inset: false,
+                    }])
                     .bg(phoenix_theme::client_theme::fixed_bg(tok(idx::CHAT_BACKGROUND_DEFAULT)))
                     .tag(|| "composer".into())
                     .relative()
-                    .children(phoenix_theme::client_theme::fixed_layer(phoenix_theme::client_theme::Level::Highest, z(7.)))
-                    .when(focused, |d| d.child(phoenix_ui_kit::focus_ring::ring_box(8., 0., 0.)))
+                    .children(phoenix_theme::client_theme::fixed_layer(phoenix_theme::client_theme::Level::Highest, z(15.)))
+                    .when(focused, |d| d.child(phoenix_ui_kit::focus_ring::ring_box(16., 0., 0.)))
                     .child(crate::row::width_probe(&TEXT_AREA_W))
                     .children(banners)
                     .child(
                         div()
                             .id("composer")
                             .min_h(z(56.))
-                            .when(has_banner, |d| d.rounded_b(z(8.)))
+                            .when(has_banner, |d| d.rounded_b(z(16.)))
                             .relative()
                             .when_some(counter, |d, remaining| d.child(crate::composer_bars::char_counter(remaining)))
                             .flex()

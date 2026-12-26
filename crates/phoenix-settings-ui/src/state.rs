@@ -20,6 +20,7 @@ pub enum Page {
     Keybinds,
     Language,
     Appearance,
+    Aether,
     Accessibility,
     VoiceVideo,
     Advanced,
@@ -36,9 +37,9 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 23] = [
+    pub const ALL: [Page; 24] = [
         Self::MyAccount, Self::Profiles, Self::DataPrivacy, Self::PrivacySafety, Self::Devices, Self::Connections,
-        Self::Notifications, Self::Keybinds, Self::Language, Self::Appearance, Self::Accessibility, Self::VoiceVideo,
+        Self::Notifications, Self::Keybinds, Self::Language, Self::Appearance, Self::Aether, Self::Accessibility, Self::VoiceVideo,
         Self::Advanced, Self::System, Self::ActivityPrivacy, Self::RegisteredGames, Self::Clips, Self::GameOverlay,
         Self::Nitro, Self::ServerBoost, Self::Subscriptions, Self::GiftInventory, Self::Billing,
     ];
@@ -69,6 +70,7 @@ impl Page {
             Self::Keybinds => phoenix_i18n::t!("settings.page.keybinds"),
             Self::Language => phoenix_i18n::t!("settings.page.language"),
             Self::Appearance => phoenix_i18n::t!("settings.page.appearance"),
+            Self::Aether => SharedString::from("Aether"),
             Self::Accessibility => phoenix_i18n::t!("settings.page.accessibility"),
             Self::VoiceVideo => phoenix_i18n::t!("settings.page.voice_video"),
             Self::Advanced => phoenix_i18n::t!("settings.page.advanced"),
@@ -92,7 +94,7 @@ const APPS_NAV: &[Page] = &[Page::RegisteredGames, Page::ActivityPrivacy, Page::
 pub const NAV: &[(&str, &[Page])] = &[
     ("settings.nav.user", &[Page::MyAccount, Page::DataPrivacy, Page::PrivacySafety, Page::Notifications]),
     ("settings.nav.billing", &[Page::Nitro, Page::ServerBoost, Page::Subscriptions, Page::GiftInventory, Page::Billing]),
-    ("settings.nav.app", &[Page::VoiceVideo, Page::Appearance, Page::Accessibility, Page::System, Page::Language]),
+    ("settings.nav.app", &[Page::VoiceVideo, Page::Appearance, Page::Aether, Page::Accessibility, Page::System, Page::Language]),
     ("settings.nav.apps", APPS_NAV),
     ("", &[Page::Advanced]),
 ];

@@ -232,16 +232,67 @@ struct Media {
     video_state: VideoSendState,
 }
 
+#[cfg(windows)]
+struct HighResTimer;
+
+#[cfg(windows)]
+impl HighResTimer {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        // SAFETY: Requests 1ms timer resolution for video RTP pacing; paired with timeEndPeriod(1) in Drop.
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
 struct VideoTx {
     sender: RtpSender,
     rtx: Option<RtpSender>,
     history: RtxHistory,
     packetizer: crate::rtp::h264::H264Packetizer,
     base: u32,
+    pacer: mpsc::Sender<Vec<Vec<u8>>>,
+    #[cfg(windows)]
+    _timer: HighResTimer,
+}
+
+fn spawn_video_pacer(socket: Arc<tokio::net::UdpSocket>) -> mpsc::Sender<Vec<Vec<u8>>> {
+    let (tx, mut rx) = mpsc::channel::<Vec<Vec<u8>>>(8);
+    tokio::spawn(async move {
+        while let Some(batch) = rx.recv().await {
+            for (i, p) in batch.into_iter().enumerate() {
+                if i > 0 && i.is_multiple_of(PACING_BURST) {
+                    tokio::time::sleep(PACING_GAP).await;
+                }
+                if let Err(e) = socket.send(&p).await {
+                    tracing::debug!(error = %e, "voice: video send failed");
+                }
+            }
+        }
+    });
+    tx
 }
 
 pub const RTX_HISTORY: usize = 1024;
-pub const PACING_BURST: usize = 8;
+pub const PACING_BURST: usize = 16;
 pub const PACING_GAP: Duration = Duration::from_millis(1);
 
 #[derive(Default)]
@@ -1044,6 +1095,9 @@ async fn run(
                                 history: RtxHistory::default(),
                                 packetizer: crate::rtp::h264::H264Packetizer::new(),
                                 base: rand::random(),
+                                pacer: spawn_video_pacer(m.socket.raw_socket()),
+                                #[cfg(windows)]
+                                _timer: HighResTimer::acquire(),
                             });
                         }
                         VideoOut::Update { width, height, fps, bitrate, source_resolution } => {
@@ -1060,6 +1114,12 @@ async fn run(
                         }
                         VideoOut::Frame(e) => {
                             let Some(vt) = m.video.as_mut() else { continue };
+                            if !e.keyframe && crate::media::clock_us().saturating_sub(e.pts_us) > 150_000 {
+                                if let Some(k) = keyframe_sink.as_ref() {
+                                    k.store(true, Ordering::Relaxed);
+                                }
+                                continue;
+                            }
                             let au = vt.packetizer.prepare_access_unit(&e.data);
                             let Ok(au) = dave.encrypt(Codec::H264, &au) else { continue };
                             let Ok(payloads) = vt.packetizer.packetize_prepared(&au, rtp::DEFAULT_MAX_PAYLOAD) else { continue };
@@ -1072,13 +1132,20 @@ async fn run(
                             for (i, p) in payloads.iter().enumerate() {
                                 vt.history.record(first_seq.wrapping_add(i as u16), ts, i + 1 == count, p);
                             }
-                            for (i, p) in vt.sender.wrap(payloads, ts).into_iter().enumerate() {
-                                if i > 0 && i.is_multiple_of(PACING_BURST) {
-                                    tokio::time::sleep(PACING_GAP).await;
+                            let raw_packets = vt.sender.wrap(payloads, ts);
+                            let mut encrypted = Vec::with_capacity(raw_packets.len());
+                            for p in raw_packets {
+                                if let Ok(enc) = m.socket.encrypt_rtp(&p) {
+                                    encrypted.push(enc);
                                 }
-                                match m.socket.send_rtp(&p).await {
-                                    Ok(()) => stats.video_packets_sent += 1,
-                                    Err(e) => tracing::debug!(error = %e, "voice: video send failed"),
+                            }
+                            let sent = encrypted.len() as u64;
+                            match vt.pacer.try_send(encrypted) {
+                                Ok(()) => stats.video_packets_sent += sent,
+                                Err(_) => {
+                                    if let Some(k) = keyframe_sink.as_ref() {
+                                        k.store(true, Ordering::Relaxed);
+                                    }
                                 }
                             }
                         }

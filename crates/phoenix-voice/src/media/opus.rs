@@ -23,6 +23,13 @@ impl OpusEncoder {
         inner.set_bitrate(Bitrate::BitsPerSecond(bitrate_bps)).map_err(err)?;
         Ok(Self { inner, channels: if stereo { 2 } else { 1 }, buf: vec![0; 1275] })
     }
+
+    pub fn new_audio(stereo: bool, bitrate_bps: i32) -> Result<Self> {
+        let ch = if stereo { Channels::Stereo } else { Channels::Mono };
+        let mut inner = Encoder::new(SampleRate::Hz48000, ch, Application::Audio).map_err(err)?;
+        inner.set_bitrate(Bitrate::BitsPerSecond(bitrate_bps)).map_err(err)?;
+        Ok(Self { inner, channels: if stereo { 2 } else { 1 }, buf: vec![0; 4000] })
+    }
 }
 
 impl OpusEncoder {

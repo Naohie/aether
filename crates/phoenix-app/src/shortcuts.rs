@@ -256,6 +256,52 @@ pub fn handlers(app: &PhoenixApp, root: Stateful<gpui::Div>, window: &gpui::Wind
             }
             let ks = &ev.keystroke;
             if is_main_window(window)
+                && ks.key == "z"
+                && (ks.modifiers.control || ks.modifiers.platform)
+                && ks.modifiers.shift
+                && !ks.modifiers.alt
+            {
+                if let Some(app) = weak.upgrade() {
+                    app.update(cx, |app, cx| {
+                        ui::settings::update_local(app, |p| p.bobor.zen_mode = !p.bobor.zen_mode, cx);
+                        ui::settings::sync_bobor(&app.prefs.local);
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if is_main_window(window)
+                && ks.key == "l"
+                && (ks.modifiers.control || ks.modifiers.platform)
+                && ks.modifiers.shift
+                && !ks.modifiers.alt
+            {
+                if let Some(app) = weak.upgrade() {
+                    let converted = app.update(cx, |app, cx| {
+                        if !app.prefs.local.bobor.layout_converter {
+                            return false;
+                        }
+                        let raw = app.composer.read(cx).value().to_string();
+                        if raw.is_empty() {
+                            return false;
+                        }
+                        let next = phoenix_chat_ui::bobor::convert_ru_en_layout(&raw);
+                        if next != raw {
+                            app.composer.update(cx, |s, cx| s.set_value(next, window, cx));
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if converted {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+            }
+            if is_main_window(window)
                 && ks.key == "c"
                 && (ks.modifiers.control || ks.modifiers.platform)
                 && !ks.modifiers.shift

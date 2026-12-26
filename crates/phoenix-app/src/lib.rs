@@ -71,9 +71,9 @@ pub mod streamer;
 pub mod theme;
 pub use phoenix_model::thread_recent;
 pub mod tts;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod tray;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub mod tray {
     pub fn running() -> bool {
         false
@@ -139,7 +139,7 @@ pub fn open_main_window(backend: Arc<dyn backend::Backend>, cx: &mut App) -> Opt
     let opts = window_options(cx);
     perf::mark("main_window_start");
     cx.open_window(opts, move |window, cx| {
-        window.set_window_title("Discord Phoenix");
+        window.set_window_title("Aether");
         let t0 = std::time::Instant::now();
         let view = cx.new(|cx| app::PhoenixApp::new(backend, window, cx));
         perf::span("app_view_built", t0);

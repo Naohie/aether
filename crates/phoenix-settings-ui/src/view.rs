@@ -255,6 +255,7 @@ fn page_icon(p: Page) -> &'static str {
         Page::Keybinds | Page::System => "keyboard",
         Page::Language => "language",
         Page::Appearance => "palette",
+        Page::Aether => "star",
         Page::Accessibility => "accessibility",
         Page::VoiceVideo => "mic",
         Page::Advanced => "angle-brackets",
@@ -276,38 +277,50 @@ fn nav_item(id: impl Into<String>, icon: &str, label: impl Into<SharedString>, s
     let id: String = id.into();
     let group: SharedString = format!("nav-{id}").into();
     let fade_key = phoenix_ui_kit::hover::key(("settings-nav", id.as_str()));
+    let hov_key = phoenix_ui_kit::hover::key(("settings-nav-hov", id.as_str()));
     let label: SharedString = label.into();
     let spoken = label.clone();
-    phoenix_ui_kit::a11y::named(div().tag(|| format!("settings-nav-{id}")).id(eid(id)), gpui::Role::Link, move || spoken)
+    let base = phoenix_ui_kit::a11y::named(div().tag(|| format!("settings-nav-{id}")).id(eid(id)), gpui::Role::Link, move || spoken)
         .when(phoenix_ui_kit::a11y::on(), |d| d.aria_selected(selected))
         .group(group.clone())
-        .relative()
-        .when(selected, |d| {
-            d.child(phoenix_ui_kit::hover::fade_to(
-                fade_key,
-                true,
-                c(tok(idx::BACKGROUND_MOD_MUTED)),
-                c(tok(idx::BACKGROUND_MOD_NORMAL)),
-                300,
-                phoenix_ui_kit::hover::EASE,
-                8.,
+        .relative();
+    let base = if selected {
+        phoenix_ui_kit::hover::forget(hov_key);
+        base.child(phoenix_ui_kit::hover::fade_to(
+            fade_key,
+            true,
+            c(tok(idx::BACKGROUND_MOD_MUTED)),
+            c(tok(idx::BACKGROUND_MOD_NORMAL)),
+            240,
+            phoenix_ui_kit::hover::IOS_EASE,
+            10.,
+        ))
+    } else {
+        phoenix_ui_kit::hover::forget(fade_key);
+        let hover_col = if destructive {
+            c(tok(idx::BACKGROUND_FEEDBACK_MOD_CRITICAL))
+        } else {
+            c(tok(idx::BACKGROUND_MOD_MUTED))
+        };
+        phoenix_ui_kit::hover::track(base, hov_key)
+            .child(phoenix_ui_kit::hover::fade_layer(
+                hov_key,
+                gpui::transparent_black(),
+                hover_col,
+                190,
+                phoenix_ui_kit::hover::IOS_EASE,
+                10.,
             ))
-        })
-        .when(!selected, |d| {
-            phoenix_ui_kit::hover::forget(fade_key);
-            d
-        })
-        .p(z(phoenix_theme::space::xs()))
-        .rounded(z(8.))
+    };
+    base.p(z(phoenix_theme::space::xs()))
+        .rounded(z(10.))
         .flex()
         .items_center()
         .gap(z(phoenix_theme::space::xs()))
         .cursor_pointer()
         .text_color(c(tok(fg)))
-        .when(!selected && !destructive, |d| {
-            d.hover(|s| s.bg(c(tok(idx::BACKGROUND_MOD_MUTED))).text_color(c(tok(idx::TEXT_STRONG))))
-        })
-        .when(destructive, |d| d.hover(|s| s.bg(c(tok(idx::BACKGROUND_FEEDBACK_MOD_CRITICAL)))))
+        .when(!selected && !destructive, |d| d.hover(|s| s.text_color(c(tok(idx::TEXT_STRONG)))))
+        .active(|s| s.opacity(0.84))
         .child(
             gpui::svg()
                 .path(phoenix_theme::icons::path(icon))
@@ -488,6 +501,7 @@ fn subnav_keys(p: Page) -> &'static [&'static str] {
         Page::Billing => &["settings.sub.payment", "settings.sub.transactions"],
         Page::VoiceVideo => &["settings.sub.voice", "settings.sub.camera", "settings.sub.streaming", "settings.sub.sounds", "settings.sub.soundboard", "settings.sub.advanced"],
         Page::Appearance => &["settings.sub.theme", "settings.sub.app_icon", "settings.sub.messages", "settings.sub.chat_box", "settings.sub.search", "settings.sub.streamer"],
+        Page::Aether => &["settings.sub.aether_perf", "settings.sub.aether_theme", "settings.sub.aether_voice", "settings.sub.aether_chat", "settings.sub.aether_privacy", "settings.sub.aether_sounds"],
         Page::Accessibility => &["settings.sub.readability", "settings.sub.density", "settings.sub.contrast", "settings.sub.motion", "settings.sub.audio_sr"],
         Page::System => &["settings.sub.general", "settings.sub.custom_keys", "settings.sub.default_keys", "settings.sub.advanced_n"],
         Page::RegisteredGames => &["settings.sub.current_game", "settings.sub.added_games"],
@@ -1139,7 +1153,13 @@ pub fn render<H: SettingsViewHost>(app: &H, window: &mut Window, cx: &mut Contex
                             .child(e),
                     )
                 })
-                .child(page(app, cx)),
+                .child(phoenix_ui_kit::hover::ios_enter(
+                    "settings-page-enter",
+                    s.page as u64,
+                    0.0,
+                    200,
+                    div().w_full().child(page(app, cx)),
+                )),
         );
     let inset = modal_inset(f32::from(window.viewport_size().width) / phoenix_theme::zoom());
     let inner = inner_radius(inset);
