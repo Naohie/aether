@@ -1,11 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: "📖 How to report a bug / Comment signaler un bug"
-    url: https://github.com/Naohie/aether/blob/main/docs/REPORTING_BUGS.md
-    about: "Read this first: version, debug info, logs, screenshots. Guide en français : docs/SIGNALER_UN_BUG.md"
-  - name: "💬 Project Discord server / Serveur Discord du projet"
-    url: https://discord.gg/uF3wtckHkN
-    about: "Questions, help and discussion (in English, French welcome). Questions, aide et discussion. Bugs go in an issue."
-  - name: "🔒 Security vulnerability / Faille de sécurité"
+  - name: "📦 Latest releases"
+    url: https://github.com/Naohie/aether/releases
+    about: "Check if your issue is already fixed in the newest Aether build."
+  - name: "🔒 Security vulnerability"
     url: https://github.com/Naohie/aether/security/advisories/new
-    about: "Report privately, never in a public issue. Signalement privé, jamais dans une issue publique."
+    about: "Report security issues (especially anything involving tokens) privately, never in a public issue."
