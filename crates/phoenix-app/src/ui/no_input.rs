@@ -32,7 +32,6 @@ pub fn active(app: &PhoenixApp) -> bool {
         && app.voice.input_detected == Some(false)
         && !suppressed
         && !app.vc.mic_muted
-        && !phoenix_voice::audio::fake_deafen()
 }
 
 pub fn shown(app: &PhoenixApp) -> bool {

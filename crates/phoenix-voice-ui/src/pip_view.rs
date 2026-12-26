@@ -180,9 +180,11 @@ pub fn render<H: PipHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -> 
     let flags = flags(user_id);
     let speaking = !is_stream && app.voice().is_speaking(user_id);
         let name = crate::stage_view::voice_user_name(app, user_id);
+    let watching = is_stream
+        && app
+            .stream_key(user_id)
+            .is_some_and(|k| app.voice().watching.contains(&k));
     let video = if is_stream {
-        let skey = app.stream_key(user_id);
-        let watching = skey.as_ref().is_some_and(|k| app.voice().watching.contains(k));
         if me || watching {
             H::stream_image(user_id, me)
         } else {
@@ -198,7 +200,10 @@ pub fn render<H: PipHost>(app: &H, window: &mut Window, cx: &mut Context<H>) -> 
         None
     };
 
-    if video.is_some() {
+    if video.is_some()
+        || (is_stream && (me || watching))
+        || (flags.video && !app.user_video_disabled(user_id))
+    {
         H::schedule_video_refresh(window, cx);
     }
     H::set_pip_view();

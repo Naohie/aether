@@ -709,7 +709,7 @@ fn encode_loop(
             }
             let (db, open) = proc.process(&control, &mut frame);
             control.set_input_level_db(db);
-            let muted = control.muted() || control.deafened() || super::fake_deafen();
+            let muted = control.muted() || control.deafened();
             super::set_live_input_level_db(if muted { -100.0 } else { db });
             let send = open && !muted && !control.mic_test_active();
             control.set_transmitting(send);

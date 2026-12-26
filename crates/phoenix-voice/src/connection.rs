@@ -275,7 +275,7 @@ struct VideoTx {
 }
 
 fn spawn_video_pacer(socket: Arc<tokio::net::UdpSocket>) -> mpsc::Sender<Vec<Vec<u8>>> {
-    let (tx, mut rx) = mpsc::channel::<Vec<Vec<u8>>>(8);
+    let (tx, mut rx) = mpsc::channel::<Vec<Vec<u8>>>(24);
     tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             for (i, p) in batch.into_iter().enumerate() {
@@ -292,7 +292,7 @@ fn spawn_video_pacer(socket: Arc<tokio::net::UdpSocket>) -> mpsc::Sender<Vec<Vec
 }
 
 pub const RTX_HISTORY: usize = 1024;
-pub const PACING_BURST: usize = 16;
+pub const PACING_BURST: usize = 24;
 pub const PACING_GAP: Duration = Duration::from_millis(1);
 
 #[derive(Default)]
@@ -670,6 +670,30 @@ async fn send_feedback(m: &mut Media, requests: Vec<Request>, stats: &mut ConnSt
     }
 }
 
+fn flush_wants(
+    connected: bool,
+    stream: bool,
+    golive: &mut GoLiveWants,
+    wants: &mut SinkWants,
+    gw: &GatewayHandle,
+) -> Result<()> {
+    if !connected {
+        return Ok(());
+    }
+    let w = if stream {
+        golive.update()
+    } else {
+        wants.update().map(|w| crate::sink_wants::wants_json(&w))
+    };
+    if let Some(w) = w {
+        if std::env::var_os("PHOENIX_VOICE_TRACE").is_some() {
+            eprintln!("voice-trace: op 15 media sink wants {w}");
+        }
+        gw.media_sink_wants(&w)?;
+    }
+    Ok(())
+}
+
 fn send_dave_actions(gw: &GatewayHandle, actions: Vec<DaveAction>) {
     for a in actions {
         let r = match a {
@@ -760,8 +784,22 @@ async fn run(
                             m.socket.set_cipher(TransportCipher::new(mode, &sd.secret_key)?);
                             send_dave_actions(&gw, dave.on_session_description(sd.dave_protocol_version));
                             connected = true;
-                            wants_due = Some(Instant::now());
+                            wants_due = None;
+                            flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
                             let _ = events.send(VoiceEvent::Connected { ssrc: m.ssrc, mode: sd.mode.clone() });
+                        }
+                        ServerMessage::Resumed => {
+                            golive.reset();
+                            wants.reset();
+                            wants_due = None;
+                            flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
+                            vrx.request_all_keyframes();
+                            let now = Instant::now();
+                            let (requests, frames) = vrx.poll(now);
+                            deliver_video(frames, &mut vrx, &mut dave, &mut stats, events);
+                            if let Some(m) = media.as_mut() {
+                                send_feedback(m, requests, &mut stats).await;
+                            }
                         }
                         ServerMessage::HeartbeatAck { nonce } => {
                             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
@@ -774,7 +812,7 @@ async fn run(
                                 let _ = events.send(VoiceEvent::SpeakingFlags { user_id: uid, flags });
                                 dave.add_users([uid]);
                                 wants.set_audio(uid, ssrc);
-                                wants_due = Some(Instant::now());
+                                flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
                                 for p in rx.map_ssrc(ssrc, uid) {
                                     rx.deliver(uid, p, &mut dave, &mut *audio_in, events);
                                 }
@@ -800,7 +838,8 @@ async fn run(
                                 if cfg.info.stream && uid != cfg.user_id {
                                     golive.set_stream(&layers);
                                 }
-                                wants_due = Some(Instant::now());
+                                wants_due = None;
+                                flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
                                 let _ = events.send(VoiceEvent::VideoState { user_id: uid, active: !layers.is_empty() });
                                 if let Some(quality) = video_rx::declared_quality(&v) {
                                     let _ = events.send(VoiceEvent::VideoQuality { user_id: uid, quality });
@@ -819,12 +858,23 @@ async fn run(
                                 rx.remove_user(uid, events);
                                 vrx.remove_user(uid);
                                 wants.remove_user(uid);
-                                wants_due = Some(Instant::now());
+                                flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
                             }
                         }
                         ServerMessage::Dave(d) => {
+                            let prev_keys = dave.key_users();
+                            let prev_active = dave.is_active();
                             let actions = dave.handle(&d);
                             send_dave_actions(&gw, actions);
+                            if dave.key_users() != prev_keys || dave.is_active() != prev_active {
+                                vrx.force_keyframe_polls();
+                                let now = Instant::now();
+                                let (requests, frames) = vrx.poll(now);
+                                deliver_video(frames, &mut vrx, &mut dave, &mut stats, events);
+                                if let Some(m) = media.as_mut() {
+                                    send_feedback(m, requests, &mut stats).await;
+                                }
+                            }
                         }
                         _ => {}
                     },
@@ -988,13 +1038,7 @@ async fn run(
                 }
                 if connected && wants_due.is_some_and(|d| d <= now) {
                     wants_due = None;
-                    let w = if cfg.info.stream { golive.update() } else { wants.update().map(|w| crate::sink_wants::wants_json(&w)) };
-                    if let Some(w) = w {
-                        if std::env::var_os("PHOENIX_VOICE_TRACE").is_some() {
-                            eprintln!("voice-trace: op 15 media sink wants {w}");
-                        }
-                        gw.media_sink_wants(&w)?;
-                    }
+                    flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
                 }
                 ticks += 1;
                 if connected
@@ -1060,11 +1104,22 @@ async fn run(
                 }
                 Some(Cmd::View(VideoView::Call(v))) => {
                     wants.set_view(v);
-                    wants_due = Some(Instant::now() + VIEW_DEBOUNCE);
+                    let next = Instant::now() + VIEW_DEBOUNCE;
+                    wants_due = Some(wants_due.map_or(next, |d| d.min(next)));
                 }
                 Some(Cmd::View(VideoView::Stream { width, height, zoom })) => {
                     golive.set_size(width, height, zoom);
-                    wants_due = Some(Instant::now() + STREAM_VIEW_DEBOUNCE);
+                    if !golive.has_sent() {
+                        if connected {
+                            wants_due = None;
+                            flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
+                        } else {
+                            wants_due = Some(Instant::now());
+                        }
+                    } else {
+                        let next = Instant::now() + STREAM_VIEW_DEBOUNCE;
+                        wants_due = Some(wants_due.map_or(next, |d| d.min(next)));
+                    }
                 }
                 Some(Cmd::KeyFrame(user)) => vrx.request_keyframe(user),
                 Some(Cmd::KeyframeSink(flag)) => keyframe_sink = Some(flag),
@@ -1120,6 +1175,18 @@ async fn run(
                                 }
                                 continue;
                             }
+                            if !e.keyframe && vt.pacer.capacity() <= 2 {
+                                if let Some(k) = keyframe_sink.as_ref() {
+                                    k.store(true, Ordering::Relaxed);
+                                }
+                                continue;
+                            }
+                            let Ok(permit) = vt.pacer.try_reserve() else {
+                                if let Some(k) = keyframe_sink.as_ref() {
+                                    k.store(true, Ordering::Relaxed);
+                                }
+                                continue;
+                            };
                             let au = vt.packetizer.prepare_access_unit(&e.data);
                             let Ok(au) = dave.encrypt(Codec::H264, &au) else { continue };
                             let Ok(payloads) = vt.packetizer.packetize_prepared(&au, rtp::DEFAULT_MAX_PAYLOAD) else { continue };
@@ -1140,14 +1207,8 @@ async fn run(
                                 }
                             }
                             let sent = encrypted.len() as u64;
-                            match vt.pacer.try_send(encrypted) {
-                                Ok(()) => stats.video_packets_sent += sent,
-                                Err(_) => {
-                                    if let Some(k) = keyframe_sink.as_ref() {
-                                        k.store(true, Ordering::Relaxed);
-                                    }
-                                }
-                            }
+                            permit.send(encrypted);
+                            stats.video_packets_sent += sent;
                         }
                     }
                 }
@@ -1327,8 +1388,7 @@ mod go_live_loop_tests {
         let mut vrx = VideoReceiver::default();
         vrx.set_layers(1, vec![Layer { ssrc: 200, rtx_ssrc: 201, quality: 100 }]);
         let now = Instant::now();
-        let mut order: Vec<usize> = vec![0];
-        order.extend(0..aus.len());
+        let order: Vec<usize> = (0..aus.len()).collect();
         let mut sent = Vec::new();
         let mut frames = Vec::new();
         let mut dropped = None;
@@ -1363,7 +1423,7 @@ mod go_live_loop_tests {
                 let rtcp = feedback_packet(9, &r);
                 for f in video_feedback(&rtcp, 200) {
                     match f {
-                        VideoFeedback::KeyFrame => assert_eq!(step, 0, "only the frame before the first marker asks for a keyframe"),
+                        VideoFeedback::KeyFrame => assert_eq!(step, 0, "only before the first accepted keyframe"),
                         VideoFeedback::Nack(lost) => {
                             assert_eq!(Some(lost.as_slice()), dropped.as_ref().map(std::slice::from_ref));
                             for p in history.retransmit(&mut rtx, &lost) {
@@ -1373,9 +1433,7 @@ mod go_live_loop_tests {
                     }
                 }
             }
-            if step > 0 {
-                sent.push(au);
-            }
+            sent.push(au);
         }
         assert_eq!(vrx.stats().rtx, 1);
         assert_eq!(frames.len(), sent.len());

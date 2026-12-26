@@ -66,7 +66,7 @@ impl DesktopHost for PhoenixApp {
     }
 
     fn ptt_cue_allowed(&self) -> bool {
-        !(self.vc.voice_channel.is_none() || self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen())
+        !(self.vc.voice_channel.is_none() || self.vc.mic_muted || self.vc.deafened)
     }
 
     fn open_notification(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -114,7 +114,7 @@ impl DesktopHost for PhoenixApp {
         let f = if connected { crate::ui::voice_panel::flags(self.me.id) } else { Default::default() };
         TrayState {
             connected,
-            muted: self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen(),
+            muted: self.vc.mic_muted || self.vc.deafened,
             deafened: self.vc.deafened,
             speaking: connected && crate::voice::call::manager().control().transmitting(),
             server_mute: f.server_mute,

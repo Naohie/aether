@@ -443,7 +443,7 @@ impl AppHost for PhoenixApp {
     }
 
     fn call_mic_muted(&self) -> bool {
-        self.vc.mic_muted || self.vc.deafened || phoenix_voice::audio::fake_deafen()
+        self.vc.mic_muted || self.vc.deafened
     }
 
     fn channel_guild(&self, channel: Id) -> Option<Id> {

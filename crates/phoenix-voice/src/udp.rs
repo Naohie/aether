@@ -72,10 +72,43 @@ pub struct MediaSocket {
     cipher: Option<TransportCipher>,
 }
 
+#[cfg(windows)]
+const SOCKET_BUF_BYTES: i32 = 2 * 1024 * 1024;
+
+#[cfg(windows)]
+fn configure_buffers(socket: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+    }
+    let raw = socket.as_raw_socket() as usize;
+    for opt in [SO_RCVBUF, SO_SNDBUF] {
+        // SAFETY: `raw` is a valid socket owned by `socket`, and `SOCKET_BUF_BYTES` is a valid i32 buffer.
+        let rc = unsafe {
+            setsockopt(
+                raw,
+                SOL_SOCKET,
+                opt,
+                (&SOCKET_BUF_BYTES as *const i32).cast::<u8>(),
+                std::mem::size_of::<i32>() as i32,
+            )
+        };
+        if rc != 0 {
+            tracing::warn!(opt, "voice: setsockopt failed");
+        }
+    }
+}
+
 impl MediaSocket {
     pub async fn connect(server: SocketAddr) -> Result<Self> {
         let bind: SocketAddr = if server.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
         let socket = UdpSocket::bind(bind).await?;
+        #[cfg(windows)]
+        configure_buffers(&socket);
         if qos() {
             mark_priority(&socket, server.is_ipv4());
         }
@@ -187,5 +220,27 @@ mod tests {
         let s = MediaSocket::connect("127.0.0.1:9".parse().unwrap()).await.unwrap();
         assert_eq!(s.socket.tos_v4().unwrap(), DSCP_EF_TOS);
         set_qos(false);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn media_socket_increases_windows_udp_buffers() {
+        use std::os::windows::io::AsRawSocket;
+        const SOL_SOCKET: i32 = 0xffff;
+        const SO_SNDBUF: i32 = 0x1001;
+        const SO_RCVBUF: i32 = 0x1002;
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn getsockopt(s: usize, level: i32, optname: i32, optval: *mut u8, optlen: *mut i32) -> i32;
+        }
+        let s = MediaSocket::connect("127.0.0.1:9".parse().unwrap()).await.unwrap();
+        let raw = s.socket.as_raw_socket() as usize;
+        for opt in [SO_RCVBUF, SO_SNDBUF] {
+            let mut val: i32 = 0;
+            let mut len: i32 = std::mem::size_of::<i32>() as i32;
+            let rc = unsafe { getsockopt(raw, SOL_SOCKET, opt, (&mut val as *mut i32).cast::<u8>(), &mut len) };
+            assert_eq!(rc, 0);
+            assert!(val >= SOCKET_BUF_BYTES, "expected buffer >= {SOCKET_BUF_BYTES}, got {val}");
+        }
     }
 }

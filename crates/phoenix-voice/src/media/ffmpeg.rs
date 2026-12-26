@@ -212,7 +212,7 @@ fn h264_profile_name(config: &VideoEncoderConfig) -> &'static str {
 
 pub fn nvenc_args(config: &VideoEncoderConfig) -> Vec<String> {
     let max = (config.bitrate_bps / 1000).max(100);
-    let buf = (max / 5).max(400);
+    let buf = max.max(1000);
     let profile = h264_profile_name(config);
     vec![
         "-hide_banner".into(),
@@ -266,7 +266,7 @@ pub fn nvenc_args(config: &VideoEncoderConfig) -> Vec<String> {
 
 pub fn ddagrab_args(output_idx: u32, config: &VideoEncoderConfig, native_size: Option<(u32, u32)>, use_nvenc: bool) -> Vec<String> {
     let max = (config.bitrate_bps / 1000).max(100);
-    let buf = (max / 5).max(400);
+    let buf = max.max(1000);
     let profile = h264_profile_name(config);
     let gop = config.keyframe_interval.max(1).to_string();
     let is_native = native_size == Some((config.width, config.height));
@@ -284,7 +284,7 @@ pub fn ddagrab_args(output_idx: u32, config: &VideoEncoderConfig, native_size: O
             "hwdownload,format=bgra,format=nv12".to_string()
         } else {
             format!(
-                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=nv12",
+                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=nv12",
                 w = config.width,
                 h = config.height,
             )
@@ -328,7 +328,7 @@ pub fn ddagrab_args(output_idx: u32, config: &VideoEncoderConfig, native_size: O
             "hwdownload,format=bgra,format=yuv420p".to_string()
         } else {
             format!(
-                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                "hwdownload,format=bgra,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
                 w = config.width,
                 h = config.height,
             )
@@ -681,7 +681,7 @@ pub fn decode_args(codec: Codec, max: (u32, u32), hwaccel: Option<&str>, dav1d: 
     }
     a.extend(["-f", "ivf", "-i", "-", "-vf"].map(String::from));
     a.push(format!(
-        "scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,format=bgra,vflip",
+        "scale=w='min(iw,{})':h='min(ih,{})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,format=bgra,vflip",
         max.0, max.1
     ));
     a.extend(["-fps_mode", "passthrough", "-flush_packets", "1", "-f", "image2pipe", "-c:v", "bmp", "-threads", "1", "-pix_fmt", "bgra", "-"].map(String::from));
@@ -865,12 +865,29 @@ impl DecoderBackpressure {
     }
 }
 
+pub fn keyframe_stream_config(codec: Codec, frame: &[u8]) -> Option<Vec<u8>> {
+    match codec {
+        Codec::H264 => h264::split_annex_b(frame)
+            .into_iter()
+            .find(|nal| h264::nal_type(nal) == h264::NAL_SPS)
+            .map(<[u8]>::to_vec),
+        Codec::Vp8 => (frame.len() >= 10 && frame[3..6] == [0x9d, 0x01, 0x2a]).then(|| frame[6..10].to_vec()),
+        Codec::Av1 => crate::rtp::av1::parse_obus(frame)
+            .ok()?
+            .into_iter()
+            .find(|o| o.obu_type() == crate::rtp::av1::OBU_SEQUENCE_HEADER)
+            .map(|o| o.payload.to_vec()),
+        _ => None,
+    }
+}
+
 pub struct FfmpegDecoder {
     child: Child,
     input: mpsc::SyncSender<Vec<u8>>,
     codec: Codec,
     pts: u64,
     hwaccel: bool,
+    stream_config: Option<Vec<u8>>,
     pub latest: std::sync::Arc<std::sync::Mutex<Option<VideoFrame>>>,
     decoded: std::sync::Arc<std::sync::atomic::AtomicU64>,
     sink: std::sync::Arc<std::sync::Mutex<Option<FrameSink>>>,
@@ -947,11 +964,20 @@ impl FfmpegDecoder {
             codec,
             pts: 0,
             hwaccel: hwaccel.is_some(),
+            stream_config: None,
             latest,
             decoded,
             sink,
             backpressure: DecoderBackpressure::default(),
         })
+    }
+
+    pub fn stream_config(&self) -> Option<&[u8]> {
+        self.stream_config.as_deref()
+    }
+
+    pub fn set_stream_config(&mut self, cfg: Option<Vec<u8>>) {
+        self.stream_config = cfg;
     }
 
     pub fn codec(&self) -> Codec {
@@ -1041,7 +1067,7 @@ mod tests {
         assert!(!args.iter().any(|a| a == "-ldkfs"));
         assert!(args.windows(2).any(|w| w == ["-b:v", "15000k"]));
         assert!(args.windows(2).any(|w| w == ["-maxrate", "15000k"]));
-        assert!(args.windows(2).any(|w| w == ["-bufsize", "3000k"]));
+        assert!(args.windows(2).any(|w| w == ["-bufsize", "15000k"]));
         assert!(args.windows(2).any(|w| w == ["-bsf:v", "dump_extra"]));
         assert!(args.windows(2).any(|w| w == ["-aud", "1"]));
         assert!(args.windows(2).any(|w| w == ["-profile:v", "main"]));
@@ -1062,7 +1088,7 @@ mod tests {
         assert!(native_nvenc.windows(2).any(|w| w == ["-preset", "p3"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-rc", "cbr"]));
         assert!(!native_nvenc.iter().any(|a| a == "-ldkfs"));
-        assert!(native_nvenc.windows(2).any(|w| w == ["-bufsize", "3000k"]));
+        assert!(native_nvenc.windows(2).any(|w| w == ["-bufsize", "15000k"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-bsf:v", "dump_extra"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-profile:v", "main"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-aud", "1"]));
@@ -1330,6 +1356,26 @@ mod tests {
         let args = ddagrab_args(0, &cfg, Some((1920, 1080)), true);
         assert!(args.iter().any(|a| a.contains("format=nv12")));
         assert!(!args.iter().any(|a| a == "-ldkfs"));
+    }
+
+    #[test]
+    fn keyframe_stream_config_detects_resolution_changes() {
+        if !available() {
+            return;
+        }
+        for codec in [Codec::H264, Codec::Vp8, Codec::Av1] {
+            if !decoder_support().codecs.contains(&codec) {
+                continue;
+            }
+            let Some(small) = synthetic_frames(codec, "color=c=blue:s=320x180:r=10", 1) else { continue };
+            let Some(small2) = synthetic_frames(codec, "color=c=green:s=320x180:r=10", 1) else { continue };
+            let Some(large) = synthetic_frames(codec, "color=c=blue:s=640x360:r=10", 1) else { continue };
+            let c1 = keyframe_stream_config(codec, &small[0]).unwrap_or_else(|| panic!("{} small config", codec.name()));
+            let c2 = keyframe_stream_config(codec, &small2[0]).unwrap_or_else(|| panic!("{} small2 config", codec.name()));
+            let c3 = keyframe_stream_config(codec, &large[0]).unwrap_or_else(|| panic!("{} large config", codec.name()));
+            assert_eq!(c1, c2, "{} same resolution should have equal config", codec.name());
+            assert_ne!(c1, c3, "{} different resolution should have different config", codec.name());
+        }
     }
 
     #[test]

@@ -243,7 +243,31 @@ impl VideoReceiver {
                 Some(n) => n,
                 None => {
                     let Some(&m) = t.markers.first() else { break };
+                    let first = t.packets.keys().next().copied();
+                    let initial_key = first.and_then(|first| {
+                        if first > m || t.missing.range(first..=m).next().is_some() {
+                            return None;
+                        }
+                        let first_pkt = t.packets.get(&first)?;
+                        let (pt, ts) = (first_pkt.payload_type, first_pkt.timestamp);
+                        let codec = Codec::from_payload_type(pt).map(|c| c.0)?;
+                        if !is_clean_frame_start(codec, &first_pkt.payload) {
+                            return None;
+                        }
+                        let mut packets = t.packets.range(first..=m).map(|(_, packet)| packet);
+                        let whole = packets.clone().count() as u64 == m - first + 1
+                            && packets.clone().all(|p| p.timestamp == ts && p.payload_type == pt);
+                        if !whole {
+                            return None;
+                        }
+                        let data = depacketize(codec, &mut packets)?;
+                        (!data.is_empty() && is_clean_initial_keyframe(codec, &data)).then_some((codec, ts, data))
+                    });
                     t.drop_through(m);
+                    if let Some((codec, ts, data)) = initial_key {
+                        self.stats.frames += 1;
+                        out.push(EncodedFrame { user_id: t.user, ssrc, codec, timestamp: ts, rotation: t.rotation, data });
+                    }
                     continue;
                 }
             };
@@ -314,6 +338,21 @@ impl VideoReceiver {
             if t.user == user && ssrc.is_none_or(|c| c == *s) {
                 t.waiting_key = true;
             }
+        }
+    }
+
+    pub fn force_keyframe_polls(&mut self) {
+        for t in self.tracks.values_mut() {
+            if t.waiting_key {
+                t.last_key_request = None;
+            }
+        }
+    }
+
+    pub fn request_all_keyframes(&mut self) {
+        for t in self.tracks.values_mut() {
+            t.waiting_key = true;
+            t.last_key_request = None;
         }
     }
 
@@ -409,6 +448,24 @@ pub fn rtp_packets(codec: Codec, frames: &[Vec<u8>], ssrc: u32, first_seq: u16, 
         }
     }
     Some(out)
+}
+
+fn is_clean_frame_start(codec: Codec, payload: &[u8]) -> bool {
+    match codec {
+        Codec::H264 => payload.first().is_some_and(|b| (b & 0x1f) != 28 || payload.get(1).is_some_and(|fu| fu & 0x80 != 0)),
+        Codec::Vp8 => payload.first().is_some_and(|b| b & 0x10 != 0),
+        Codec::Av1 => payload.first().is_some_and(|b| b & 0x80 == 0),
+        _ => false,
+    }
+}
+
+fn is_clean_initial_keyframe(codec: Codec, data: &[u8]) -> bool {
+    match codec {
+        Codec::H264 => rtp::h264::is_keyframe(data),
+        Codec::Vp8 => rtp::vp8::is_keyframe(data) && data.len() >= 10 && data[3..6] == [0x9d, 0x01, 0x2a],
+        Codec::Av1 => rtp::av1::is_keyframe(data),
+        _ => false,
+    }
 }
 
 pub fn is_keyframe(codec: Codec, frame: &[u8]) -> bool {
@@ -665,5 +722,33 @@ mod tests {
         assert!(!reqs_soon.iter().any(|q| matches!(q, Request::KeyFrame { .. })));
         let (reqs_later, _) = r.poll(t0 + Duration::from_secs(2));
         assert!(reqs_later.iter().any(|q| matches!(q, Request::KeyFrame { media_ssrc: 9001 })));
+    }
+
+    #[test]
+    fn first_complete_keyframe_is_delivered_immediately() {
+        let now = Instant::now();
+
+        let mut r = rx();
+        let mut idr = vec![0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65];
+        idr.extend((0..1200).map(|i| (i % 250) as u8 | 1));
+        let got = feed(&mut r, &packets(Codec::H264, &idr, 10, 3000, SSRC), now);
+        assert_eq!(got.len(), 1, "first complete H.264 IDR should not be dropped");
+        assert!(is_keyframe(Codec::H264, &got[0].data));
+
+        let mut r = rx();
+        let mut vp8 = vec![0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0x68, 0x01];
+        vp8.extend(std::iter::repeat_n(7u8, 600));
+        let got = feed(&mut r, &packets(Codec::Vp8, &vp8, 20, 6000, SSRC), now);
+        assert_eq!(got.len(), 1, "first complete VP8 keyframe should not be dropped");
+        assert!(is_keyframe(Codec::Vp8, &got[0].data));
+
+        let mut r = rx();
+        let mut av1 = vec![(1 << 3) | 2, 4, 0, 0, 0, 0x42, (6 << 3) | 2];
+        let body: Vec<u8> = (0..800u32).map(|i| (i * 3) as u8).collect();
+        crate::leb128::write(body.len() as u64, &mut av1);
+        av1.extend_from_slice(&body);
+        let got = feed(&mut r, &packets(Codec::Av1, &av1, 30, 9000, SSRC), now);
+        assert_eq!(got.len(), 1, "first complete AV1 keyframe should not be dropped");
+        assert!(is_keyframe(Codec::Av1, &got[0].data));
     }
 }

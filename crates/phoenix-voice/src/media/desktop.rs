@@ -66,7 +66,11 @@ impl Capture {
 
     pub fn preview_frame(&self, max_w: u32, max_h: u32) -> Option<crate::media::VideoFrame> {
         let frame = self.capture()?;
-        let img = letterbox(&frame, max_w, max_h, imageops::FilterType::Nearest);
+        let img = if frame.width() <= max_w && frame.height() <= max_h {
+            frame
+        } else {
+            letterbox(&frame, max_w, max_h, imageops::FilterType::Triangle)
+        };
         Some(crate::media::VideoFrame {
             width: img.width(),
             height: img.height(),
@@ -104,7 +108,7 @@ impl Capture {
         if frame.dimensions() == (width, height) {
             return Some(frame.into_raw());
         }
-        Some(letterbox(&frame, width, height, imageops::FilterType::Nearest).into_raw())
+        Some(letterbox(&frame, width, height, imageops::FilterType::Triangle).into_raw())
     }
 }
 

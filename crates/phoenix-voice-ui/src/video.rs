@@ -28,17 +28,21 @@ thread_local! {
 pub fn mirrored_image(frame: Option<VideoFrame>) -> Option<VideoImage> {
     let Some(f) = frame else {
         prepared().lock().remove(&CAMERA_SLOT);
+        PREVIEW_PENDING.with(|p| p.borrow_mut().remove(&CAMERA_SLOT));
         retire(CAMERA_FRAME.with(|c| c.borrow_mut().take()));
         return None;
     };
-    if let Some((pts, img)) = CAMERA_FRAME.with(|c| c.borrow().clone())
-        && pts == f.pts_us
+    let current = CAMERA_FRAME.with(|c| c.borrow().clone());
+    if let Some((pts, img)) = current.as_ref()
+        && *pts == f.pts_us
     {
-        return Some(img);
+        return Some(img.clone());
     }
-    let previous = CAMERA_FRAME.with(|c| c.borrow().as_ref().map(|(_, img)| img.clone()));
-    let pts = f.pts_us;
-    let (img, fresh) = preview_image(CAMERA_SLOT, f, 2, true, previous)?;
+    let (shown_pts, previous) = match current {
+        Some((pts, img)) => (Some(pts), Some(img)),
+        None => (None, None),
+    };
+    let (pts, img, fresh) = preview_image(CAMERA_SLOT, f, 2, true, shown_pts, previous)?;
     if fresh {
         retire(CAMERA_FRAME.with(|c| c.borrow_mut().replace((pts, img.clone()))));
     }
@@ -82,20 +86,23 @@ fn preview_image(
     f: VideoFrame,
     step: u32,
     mirror: bool,
+    shown_pts: Option<u64>,
     previous: Option<VideoImage>,
-) -> Option<(VideoImage, bool)> {
-    if let Some(img) = take_prepared(slot.0, slot.1, f.pts_us) {
-        return Some((img, true));
+) -> Option<(u64, VideoImage, bool)> {
+    let min_pts = shown_pts.map_or(0, |p| p.saturating_add(1));
+    if let Some((pts, img)) = take_prepared_since(slot.0, slot.1, min_pts) {
+        return Some((pts, img, true));
     }
     let Some(previous) = previous else {
-        return sampled_image(slot, &f, step, mirror).map(|img| (img, true));
+        let pts = f.pts_us;
+        return sampled_image(slot, &f, step, mirror).map(|img| (pts, img, true));
     };
     let pts = f.pts_us;
     let fresh = PREVIEW_PENDING.with(|p| p.borrow_mut().insert(slot, pts) != Some(pts));
     if fresh && preview_worker().is_none_or(|w| w.try_send((slot, f, step, mirror)).is_err()) {
         PREVIEW_PENDING.with(|p| p.borrow_mut().remove(&slot));
     }
-    Some((previous, false))
+    Some((shown_pts.unwrap_or(pts), previous, false))
 }
 
 pub fn sample_swapped(f: &VideoFrame, step: u32, mirror: bool) -> Option<Vec<u8>> {
@@ -178,6 +185,14 @@ fn take_prepared(stream: bool, user: u64, key: u64) -> Option<VideoImage> {
     }
 }
 
+fn take_prepared_since(stream: bool, user: u64, min_key: u64) -> Option<(u64, VideoImage)> {
+    let mut p = prepared().lock();
+    match p.get(&(stream, user)) {
+        Some((k, _)) if *k >= min_key => p.remove(&(stream, user)),
+        _ => None,
+    }
+}
+
 pub fn frame_sink(
     stream: bool,
     user: u64,
@@ -249,37 +264,43 @@ pub fn demo_still(owner: Id) -> Option<VideoImage> {
 
 pub fn stream_image(owner: Id, own: bool, frame: Option<VideoFrame>) -> Option<VideoImage> {
     let Some(f) = frame else {
-        prepared().lock().remove(&if own {
-            OWN_STREAM_SLOT
-        } else {
-            (true, owner.0)
-        });
+        let slot = if own { OWN_STREAM_SLOT } else { (true, owner.0) };
+        prepared().lock().remove(&slot);
+        PREVIEW_PENDING.with(|p| p.borrow_mut().remove(&slot));
         retire(STREAM_FRAMES.with(|c| c.borrow_mut().remove(&owner.0)));
         return None;
     };
-    if let Some((pts, img)) = STREAM_FRAMES.with(|c| c.borrow().get(&owner.0).cloned())
-        && pts == f.pts_us
+    let current = STREAM_FRAMES.with(|c| c.borrow().get(&owner.0).cloned());
+    if let Some((pts, img)) = current.as_ref()
+        && *pts == f.pts_us
     {
+        return Some(img.clone());
+    }
+    if !own
+        && let Some((k, img)) = take_prepared_since(true, owner.0, f.pts_us)
+    {
+        retire(STREAM_FRAMES.with(|c| c.borrow_mut().insert(owner.0, (k, img.clone()))));
         return Some(img);
     }
-    if !own && let Some(img) = take_prepared(true, owner.0, f.pts_us) {
-        retire(STREAM_FRAMES.with(|c| c.borrow_mut().insert(owner.0, (f.pts_us, img.clone()))));
-        return Some(img);
-    }
-    let pts = f.pts_us;
-    let img = if own {
-        let step = if f.width > 1280 { 2 } else { 1 };
-        let previous = STREAM_FRAMES.with(|c| c.borrow().get(&owner.0).map(|(_, img)| img.clone()));
-        let (img, fresh) = preview_image(OWN_STREAM_SLOT, f, step, false, previous)?;
+    let (pts, img) = if own {
+        let step = if f.width > 1920 { 2 } else { 1 };
+        let (shown_pts, previous) = match current {
+            Some((pts, img)) => (Some(pts), Some(img)),
+            None => (None, None),
+        };
+        let (pts, img, fresh) = preview_image(OWN_STREAM_SLOT, f, step, false, shown_pts, previous)?;
         if !fresh {
             return Some(img);
         }
-        img
+        (pts, img)
     } else {
         let rgba = image::RgbaImage::from_raw(f.width, f.height, f.data.to_vec())?;
-        Arc::new(
-            gpui::RenderImage::new(vec![image::Frame::new(rgba)])
-                .with_stream(stream_id((true, owner.0))),
+        (
+            f.pts_us,
+            Arc::new(
+                gpui::RenderImage::new(vec![image::Frame::new(rgba)])
+                    .with_stream(stream_id((true, owner.0))),
+            ),
         )
     };
     retire(STREAM_FRAMES.with(|c| c.borrow_mut().insert(owner.0, (pts, img.clone()))));
@@ -331,5 +352,28 @@ mod tests {
         super::retire(None);
         assert_eq!(super::RETIRED.with(|r| r.borrow().0.len()), 1);
         assert_eq!(std::sync::Arc::strong_count(&img), 2);
+    }
+
+    #[test]
+    fn preview_image_consumes_newer_prepared_frame_even_when_capture_advances() {
+        let slot = (true, 999_991);
+        let ready = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]));
+        let prev = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]));
+        super::prepared().lock().insert(slot, (12, ready.clone()));
+        let frame = phoenix_voice::media::VideoFrame {
+            width: 2,
+            height: 2,
+            pts_us: 15,
+            data: vec![0u8; 16].into(),
+        };
+        let (pts, img, fresh) = super::preview_image(slot, frame, 1, false, Some(10), Some(prev)).unwrap();
+        assert!(fresh);
+        assert_eq!(pts, 12);
+        assert!(std::sync::Arc::ptr_eq(&img, &ready));
+        assert!(super::prepared().lock().get(&slot).is_none());
     }
 }

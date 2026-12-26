@@ -122,7 +122,7 @@ impl phoenix_nav_ui::channel_row_parts::ChannelRowHost for PhoenixApp {
 
 pub fn self_audio_controls(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> impl IntoElement {
     use crate::ui::voice_panel::{Audio, audio_button, panel_button, panel_glyph};
-    let muted = app.vc.mic_muted || app.vc.deafened || phoenix_voice::audio::fake_deafen();
+    let muted = app.vc.mic_muted || app.vc.deafened;
     div()
         .flex()
         .flex_none()

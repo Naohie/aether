@@ -181,6 +181,10 @@ impl SinkWants {
         w
     }
 
+    pub fn reset(&mut self) {
+        self.latest.clear();
+    }
+
     pub fn update(&mut self) -> Option<Wants> {
         let w = self.compute();
         if w == self.latest {
@@ -246,6 +250,14 @@ impl GoLiveWants {
         m.insert(key, json!(100));
         m.insert("pixelCounts".into(), Value::Object(counts));
         Some(Value::Object(m))
+    }
+
+    pub fn has_sent(&self) -> bool {
+        self.latest.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.latest = None;
     }
 
     pub fn update(&mut self) -> Option<Value> {
