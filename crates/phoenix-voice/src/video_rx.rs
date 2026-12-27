@@ -132,18 +132,44 @@ impl Track {
     }
 }
 
+pub fn adaptive_nack_interval(rtt_ms: Option<u32>) -> Duration {
+    match rtt_ms {
+        None => NACK_INTERVAL,
+        Some(rtt) => Duration::from_millis(((u64::from(rtt) * 11) / 10).clamp(50, 400)),
+    }
+}
+
+pub fn adaptive_gap_timeout(rtt_ms: Option<u32>) -> Duration {
+    match rtt_ms {
+        None => GAP_TIMEOUT,
+        Some(rtt) => Duration::from_millis((u64::from(rtt) * 5 / 2 + 100).clamp(400, 1200)),
+    }
+}
+
+pub fn adaptive_keyframe_interval(rtt_ms: Option<u32>) -> Duration {
+    match rtt_ms {
+        None => KEYFRAME_INTERVAL,
+        Some(rtt) => Duration::from_millis((u64::from(rtt) * 3 / 2).clamp(200, 600)),
+    }
+}
+
 #[derive(Default)]
 pub struct VideoReceiver {
     tracks: HashMap<u32, Track>,
     rtx: HashMap<u32, u32>,
     users: HashMap<u64, Vec<Layer>>,
     current: HashMap<u64, u32>,
+    rtt_ms: Option<u32>,
     stats: RxStats,
 }
 
 impl VideoReceiver {
     pub fn stats(&self) -> RxStats {
         self.stats
+    }
+
+    pub fn set_rtt_ms(&mut self, rtt_ms: u32) {
+        self.rtt_ms = Some(rtt_ms.clamp(1, 2000));
     }
 
     pub fn user_for(&self, ssrc: u32) -> Option<u64> {
@@ -310,7 +336,7 @@ impl VideoReceiver {
             let layers = self.layers(f.user_id);
             let quality = |ssrc| layers.iter().find(|layer| layer.ssrc == ssrc).map_or(0, |layer| layer.quality);
             let current_healthy = self.tracks.get(&current).and_then(|track| track.last_accepted)
-                .is_some_and(|last| now.saturating_duration_since(last) < GAP_TIMEOUT);
+                .is_some_and(|last| now.saturating_duration_since(last) < adaptive_gap_timeout(self.rtt_ms));
             if !keyframe || (current_healthy && quality(f.ssrc) <= quality(current)) {
                 return false;
             }
@@ -359,13 +385,16 @@ impl VideoReceiver {
     pub fn poll(&mut self, now: Instant) -> (Vec<Request>, Vec<EncodedFrame>) {
         let mut out = Vec::new();
         let mut give_up = Vec::new();
+        let nack_iv = adaptive_nack_interval(self.rtt_ms);
+        let gap_to = adaptive_gap_timeout(self.rtt_ms);
+        let key_iv = adaptive_keyframe_interval(self.rtt_ms);
         for (&ssrc, t) in self.tracks.iter_mut() {
             let mut lost = Vec::new();
             t.missing.retain(|&s, m| {
                 if m.tries >= NACK_MAX_RETRIES {
-                    return m.sent.is_none_or(|at| now.duration_since(at) < NACK_INTERVAL);
+                    return m.sent.is_none_or(|at| now.duration_since(at) < nack_iv);
                 }
-                if m.sent.is_none_or(|at| now.duration_since(at) >= NACK_INTERVAL) {
+                if m.sent.is_none_or(|at| now.duration_since(at) >= nack_iv) {
                     m.sent = Some(now);
                     m.tries += 1;
                     lost.push(s as u16);
@@ -376,11 +405,11 @@ impl VideoReceiver {
                 self.stats.nacks += 1;
                 out.push(Request::Nack { media_ssrc: ssrc, lost });
             }
-            if t.next.is_some() && t.missing.values().next().is_some_and(|m| now.duration_since(m.since) >= GAP_TIMEOUT) {
+            if t.next.is_some() && t.missing.values().next().is_some_and(|m| now.duration_since(m.since) >= gap_to) {
                 give_up.push(ssrc);
             }
             let live = t.heard.is_some_and(|at| now.duration_since(at) < LIVE_WINDOW);
-            let interval = if live { KEYFRAME_INTERVAL } else { Duration::from_secs(2) };
+            let interval = if live { key_iv } else { Duration::from_secs(2) };
             if t.waiting_key && t.last_key_request.is_none_or(|at| now.duration_since(at) >= interval) {
                 t.last_key_request = Some(now);
                 self.stats.keyframe_requests += 1;
@@ -750,5 +779,41 @@ mod tests {
         let got = feed(&mut r, &packets(Codec::Av1, &av1, 30, 9000, SSRC), now);
         assert_eq!(got.len(), 1, "first complete AV1 keyframe should not be dropped");
         assert!(is_keyframe(Codec::Av1, &got[0].data));
+    }
+
+    #[test]
+    fn adaptive_timeouts_scale_with_rtt() {
+        assert_eq!(adaptive_nack_interval(None), NACK_INTERVAL);
+        assert_eq!(adaptive_gap_timeout(None), GAP_TIMEOUT);
+        assert_eq!(adaptive_keyframe_interval(None), KEYFRAME_INTERVAL);
+
+        assert_eq!(adaptive_nack_interval(Some(20)), Duration::from_millis(50));
+        assert_eq!(adaptive_gap_timeout(Some(20)), Duration::from_millis(400));
+        assert_eq!(adaptive_keyframe_interval(Some(20)), Duration::from_millis(200));
+
+        assert_eq!(adaptive_nack_interval(Some(240)), Duration::from_millis(264));
+        assert_eq!(adaptive_gap_timeout(Some(240)), Duration::from_millis(700));
+        assert_eq!(adaptive_keyframe_interval(Some(240)), Duration::from_millis(360));
+    }
+
+    #[test]
+    fn high_rtt_recovers_late_retransmission_without_dropping_frame() {
+        let mut r = rx();
+        r.set_rtt_ms(240);
+        let t0 = Instant::now();
+        let boundary = packets(Codec::Vp8, &vp8_frame(true, 10, 0), 100, 0, SSRC);
+        feed(&mut r, &boundary, t0);
+        let key = vp8_frame(true, 1200, 9);
+        let mut pk = packets(Codec::Vp8, &key, 101, 3000, SSRC);
+        let late = pk.remove(1);
+        assert!(feed(&mut r, &pk, t0).is_empty());
+        // Past the default 400ms GAP_TIMEOUT, but within the 700ms adaptive timeout for 240ms RTT.
+        let (_, dropped) = r.poll(t0 + Duration::from_millis(480));
+        assert!(dropped.is_empty());
+        assert_eq!(r.stats().dropped_frames, 0);
+        let got = r.push(&late.0, &late.1, t0 + Duration::from_millis(480));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].data, key);
+        assert!(r.accept_at(&got[0], true, t0 + Duration::from_millis(480)));
     }
 }

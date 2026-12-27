@@ -158,6 +158,12 @@ impl MediaSocket {
         Ok(())
     }
 
+    pub async fn send_ping(&self, ssrc: u32) -> Result<()> {
+        let req = discovery_request(ssrc);
+        self.socket.send(&req).await?;
+        Ok(())
+    }
+
     pub async fn recv(&self) -> Result<Incoming> {
         let mut buf = vec![0u8; 2048];
         let n = self.socket.recv(&mut buf).await?;
@@ -170,9 +176,14 @@ impl MediaSocket {
 pub enum Incoming {
     Rtp(Vec<u8>),
     Rtcp(Vec<u8>),
+    Pong(u32),
 }
 
 pub fn classify_and_decrypt(cipher: Option<&TransportCipher>, buf: &[u8]) -> Result<Incoming> {
+    if buf.len() >= DISCOVERY_LEN && u16::from_be_bytes([buf[0], buf[1]]) == 2 {
+        let ssrc = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        return Ok(Incoming::Pong(ssrc));
+    }
     let c = cipher.ok_or(Error::Protocol("no session description yet".into()))?;
     if buf.len() < 2 || buf[0] >> 6 != 2 {
         return Err(Error::Malformed("not rtp/rtcp"));
@@ -242,5 +253,11 @@ mod tests {
             assert_eq!(rc, 0);
             assert!(val >= SOCKET_BUF_BYTES, "expected buffer >= {SOCKET_BUF_BYTES}, got {val}");
         }
+    }
+
+    #[test]
+    fn classify_recognizes_discovery_pong_without_cipher() {
+        let resp = discovery_response(42, "203.0.113.7", 50004).unwrap();
+        assert!(matches!(classify_and_decrypt(None, &resp), Ok(Incoming::Pong(42))));
     }
 }

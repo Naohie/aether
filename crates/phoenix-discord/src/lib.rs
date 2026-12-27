@@ -69,7 +69,7 @@ fn reset_typing(last: &Mutex<Option<(u64, Instant)>>, channel: u64) {
         *last = None;
     }
 }
-const ACK_DEBOUNCE: Duration = Duration::from_millis(3000);
+const ACK_DEBOUNCE: Duration = Duration::from_millis(800);
 
 fn err(s: impl Into<String>) -> BackendError {
     BackendError(s.into())
@@ -626,9 +626,10 @@ async fn pump(inner: Arc<Inner>, s: Arc<Session>, mut rx: UnboundedReceiver<Gate
         if let GatewayEvent::MessageCreate(m) = &ev {
             let selected = *s.selected_channel.lock();
             let me = s.adapter.lock().me;
-            if should_auto_ack_incoming(activity().0, chat_at_bottom(), selected, m.channel_id, m.author.id, me) {
-                s.adapter.lock().mark_read(m.channel_id.0, m.id.0);
-                schedule_ack(&s, m.channel_id, m.id);
+            if should_auto_ack_incoming(activity().0, chat_at_bottom(), selected, m.channel_id, m.author.id, me)
+                && auto_ack_allowed(m.channel_id.0)
+            {
+                schedule_ack(&s, m.channel_id, m.id, false);
             }
         }
         let events = s.adapter.lock().map(&s.cache, &ev);
@@ -693,10 +694,15 @@ fn ack_target_message(last_read: Option<u64>, scheduled: api::Snowflake) -> Opti
 }
 
 pub static NO_ACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static INVISIBLE_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SILENT_TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn acks_off(no_acks: bool, agent: bool) -> bool {
     no_acks || agent
+}
+
+fn auto_acks_off(no_acks: bool, invisible_read: bool, agent: bool) -> bool {
+    acks_off(no_acks, agent) || invisible_read
 }
 
 fn acks_disabled() -> bool {
@@ -705,6 +711,14 @@ fn acks_disabled() -> bool {
 
 fn ack_allowed(channel: u64) -> bool {
     !acks_disabled() && !phoenix_api::trap::is_trap(channel)
+}
+
+fn auto_ack_allowed(channel: u64) -> bool {
+    !auto_acks_off(
+        NO_ACKS.load(std::sync::atomic::Ordering::Relaxed),
+        INVISIBLE_READ.load(std::sync::atomic::Ordering::Relaxed),
+        phoenix_api::rest::guard::agent_session(),
+    ) && !phoenix_api::trap::is_trap(channel)
 }
 
 
@@ -716,8 +730,8 @@ fn ack_delay(mentioned: bool) -> Duration {
     }
 }
 
-fn schedule_ack(s: &Arc<Session>, channel: api::Snowflake, msg: api::Snowflake) {
-    if !ack_allowed(channel.0) {
+fn schedule_ack(s: &Arc<Session>, channel: api::Snowflake, msg: api::Snowflake, immediate: bool) {
+    if if immediate { !ack_allowed(channel.0) } else { !auto_ack_allowed(channel.0) } {
         return;
     }
     let mentioned = {
@@ -726,18 +740,26 @@ fn schedule_ack(s: &Arc<Session>, channel: api::Snowflake, msg: api::Snowflake) 
         a.mark_read(channel.0, msg.0);
         m
     };
-    if !s.pending_acks.lock().insert(channel.0) {
+    if !immediate && !s.pending_acks.lock().insert(channel.0) {
         return;
     }
     let s = s.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(ack_delay(mentioned)).await;
+        let delay = if immediate { Duration::ZERO } else { ack_delay(mentioned) };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         s.pending_acks.lock().remove(&channel.0);
         let read_to = s.adapter.lock().prefs.reads.get(&channel.0).map(|r| r.last_read);
         let Some(last) = ack_target_message(read_to, msg) else { return };
-        if s.rest.ack_message(channel, last).await.is_ok() {
-            let guild = s.cache.channel(channel).and_then(|c| c.guild_id).map(|g| g.0);
-            s.science.track_ack(channel.0, guild);
+        match s.rest.ack_message(channel, last).await {
+            Ok(()) => {
+                let guild = s.cache.channel(channel).and_then(|c| c.guild_id).map(|g| g.0);
+                s.science.track_ack(channel.0, guild);
+            }
+            Err(e) => {
+                tracing::warn!(channel = channel.0, message = last.0, error = %e, "message ack failed");
+            }
         }
     });
 }
@@ -1316,10 +1338,12 @@ impl Backend for DiscordBackend {
             {
                 let was_unread =
                     s.adapter.lock().prefs.reads.get(&ch.0).is_none_or(|r| r.last_read < last.0 || r.mentions > 0);
-                if was_unread {
-                    schedule_ack(&s, ch, last);
+                if was_unread && auto_ack_allowed(ch.0) {
+                    schedule_ack(&s, ch, last, false);
                 }
-                s.adapter.lock().mark_read(ch.0, last.0);
+                if !INVISIBLE_READ.load(std::sync::atomic::Ordering::Relaxed) {
+                    s.adapter.lock().mark_read(ch.0, last.0);
+                }
             }
             Ok(())
         })
@@ -1332,7 +1356,7 @@ impl Backend for DiscordBackend {
                 let was_unread =
                     s.adapter.lock().prefs.reads.get(&ch.0).is_none_or(|r| r.last_read < last.0 || r.mentions > 0);
                 if was_unread {
-                    schedule_ack(&s, ch, last);
+                    schedule_ack(&s, ch, last, true);
                 }
                 let events = {
                     let mut a = s.adapter.lock();
@@ -2086,8 +2110,10 @@ mod ack_tests {
         assert!(super::acks_off(false, true));
         assert!(super::acks_off(true, false));
         assert!(!super::acks_off(false, false));
+        assert!(super::auto_acks_off(false, true, false));
+        assert!(!super::auto_acks_off(false, false, false));
         assert_eq!(super::ack_delay(true), std::time::Duration::ZERO);
-        assert_eq!(super::ack_delay(false), std::time::Duration::from_millis(3000));
+        assert_eq!(super::ack_delay(false), super::ACK_DEBOUNCE);
         assert!(!super::ack_allowed(1507838362562859119));
         if phoenix_api::rest::guard::env_agent_session() {
             assert!(!super::ack_allowed(1403447573389381652));

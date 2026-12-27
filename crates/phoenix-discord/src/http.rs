@@ -34,6 +34,10 @@ impl CdnHttpClient {
         let client = reqwest::Client::builder()
             .user_agent(user_agent)
             .use_rustls_tls()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Some(std::time::Duration::from_secs(45)))
             .pool_max_idle_per_host(8)
             .build()
             .expect("reqwest client");

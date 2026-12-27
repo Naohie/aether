@@ -125,6 +125,7 @@ pub fn frame_size(resolution: u32, source: Option<(u32, u32)>) -> (u32, u32) {
     (w & !1, h & !1)
 }
 
+pub const BITRATE_ULTRA: u32 = 8_000_000;
 pub const BITRATE_HIGH: u32 = 6_000_000;
 pub const BITRATE_DEFAULT: u32 = 3_500_000;
 
@@ -143,7 +144,13 @@ pub fn bitrate(resolution: u32, fps: u32) -> u32 {
     if custom > 0 {
         return custom.saturating_mul(1_000_000);
     }
-    if (resolution == 0 && fps >= 10) || resolution > 720 || fps > 30 { BITRATE_HIGH } else { BITRATE_DEFAULT }
+    if (resolution == 0 && fps >= 30) || (resolution >= 1440 && fps >= 30) {
+        BITRATE_ULTRA
+    } else if (resolution == 0 && fps >= 10) || resolution > 720 || fps > 30 {
+        BITRATE_HIGH
+    } else {
+        BITRATE_DEFAULT
+    }
 }
 
 pub fn key(guild: Option<u64>, channel: u64, owner: u64) -> String {
@@ -255,7 +262,10 @@ mod tests {
         assert_eq!(bitrate(0, 15), 6_000_000);
         assert_eq!(bitrate(720, 60), 6_000_000);
         assert_eq!(bitrate(1080, 30), 6_000_000);
-        assert_eq!(bitrate(1440, 60), 6_000_000);
+        assert_eq!(bitrate(1080, 60), 6_000_000);
+        assert_eq!(bitrate(1440, 30), 8_000_000);
+        assert_eq!(bitrate(1440, 60), 8_000_000);
+        assert_eq!(bitrate(0, 60), 8_000_000);
     }
 
     #[test]

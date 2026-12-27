@@ -176,6 +176,8 @@ pub fn connect(
 
 const RECEIVER_REPORT_TICKS: u32 = 50;
 const SENDER_REPORT_TICKS: u32 = 10;
+const UDP_PING_TICKS: u32 = 50;
+const UDP_PING_STALE: Duration = Duration::from_secs(15);
 
 pub fn audio_advance(since_last: Option<Duration>) -> u32 {
     let frame = crate::FRAME_SAMPLES as u32;
@@ -739,6 +741,8 @@ async fn run(
     let mut priority = false;
     let mut connected = false;
     let mut keyframe_sink: Option<Arc<AtomicBool>> = None;
+    let mut udp_ping_sent: Option<Instant> = None;
+    let mut last_udp_ping: Option<Instant> = None;
     let sound_log = std::env::var_os("PHOENIX_SOUND_LOG").is_some();
     let started = Instant::now();
 
@@ -786,6 +790,9 @@ async fn run(
                             connected = true;
                             wants_due = None;
                             flush_wants(connected, cfg.info.stream, &mut golive, &mut wants, &gw)?;
+                            if m.socket.send_ping(m.ssrc).await.is_ok() {
+                                udp_ping_sent = Some(Instant::now());
+                            }
                             let _ = events.send(VoiceEvent::Connected { ssrc: m.ssrc, mode: sd.mode.clone() });
                         }
                         ServerMessage::Resumed => {
@@ -801,10 +808,18 @@ async fn run(
                                 send_feedback(m, requests, &mut stats).await;
                             }
                         }
-                        ServerMessage::HeartbeatAck { nonce } => {
-                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-                            if nonce > 0 && nonce <= now && now - nonce < 60_000 {
-                                let _ = events.send(VoiceEvent::Ping((now - nonce) as u32));
+                        ServerMessage::HeartbeatAck { nonce, rtt_ms } => {
+                            let ping = rtt_ms.or_else(|| {
+                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                                (nonce > 0 && nonce <= now && now - nonce < 60_000).then_some((now - nonce) as u32)
+                            });
+                            if let Some(p) = ping {
+                                if last_udp_ping.is_none() {
+                                    vrx.set_rtt_ms(p);
+                                }
+                                if last_udp_ping.is_none_or(|t| t.elapsed() > UDP_PING_STALE) {
+                                    let _ = events.send(VoiceEvent::Ping(p));
+                                }
                             }
                         }
                         ServerMessage::Speaking { user_id, ssrc, speaking: flags } => {
@@ -903,6 +918,20 @@ async fn run(
                 }
             } => {
                 let pkt = match pkt {
+                    Ok(Incoming::Pong(ssrc)) => {
+                        if media.as_ref().is_some_and(|m| m.ssrc == ssrc)
+                            && let Some(sent_at) = udp_ping_sent.take()
+                        {
+                            let elapsed = sent_at.elapsed().as_millis();
+                            if elapsed < 60_000 {
+                                let rtt = elapsed as u32;
+                                last_udp_ping = Some(Instant::now());
+                                vrx.set_rtt_ms(rtt);
+                                let _ = events.send(VoiceEvent::Ping(rtt));
+                            }
+                        }
+                        continue;
+                    }
                     Ok(Incoming::Rtp(p)) => p,
                     Ok(Incoming::Rtcp(r)) => {
                         if let Some(m) = media.as_mut()
@@ -1046,6 +1075,14 @@ async fn run(
                     && let Some(m) = media.as_mut()
                 {
                     send_sender_reports(m).await;
+                }
+                if connected
+                    && ticks.is_multiple_of(UDP_PING_TICKS)
+                    && let Some(m) = media.as_ref()
+                {
+                    if m.socket.send_ping(m.ssrc).await.is_ok() {
+                        udp_ping_sent = Some(Instant::now());
+                    }
                 }
                 if connected
                     && ticks.is_multiple_of(RECEIVER_REPORT_TICKS)

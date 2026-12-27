@@ -267,12 +267,13 @@ async fn connect_once(
 ) -> Result<Exit> {
     let hello_by = tokio::time::Instant::now() + hello_timeout;
     let no_hello = || Exit::Closed(None, format!("did not receive OP_HELLO within {} ms", hello_timeout.as_millis()));
-    let Ok(open) = tokio::time::timeout_at(hello_by, tokio_tungstenite::connect_async(url)).await else {
+    let Ok(open) = tokio::time::timeout_at(hello_by, tokio_tungstenite::connect_async_with_config(url, None, true)).await else {
         return Ok(no_hello());
     };
     let (mut ws, _) = open?;
     ws.send(Message::Text(m.on_open().into())).await?;
     let mut hb: Option<tokio::time::Interval> = None;
+    let mut last_hb: Option<(u64, tokio::time::Instant)> = None;
     let mut hello = false;
     loop {
         let tick = async {
@@ -296,14 +297,24 @@ async fn connect_once(
                     _ => None,
                 };
                 match parsed {
-                    Some(Ok(msg)) => {
+                    Some(Ok(mut msg)) => {
                         if let ServerMessage::Hello { .. } = msg {
                             hello = true;
                             if let Some(iv) = m.heartbeat_interval() {
-                                let mut i = tokio::time::interval_at(tokio::time::Instant::now() + iv.mul_f32(0.5), iv);
+                                let first = iv.mul_f32(0.5).min(Duration::from_secs(1));
+                                let mut i = tokio::time::interval_at(tokio::time::Instant::now() + first, iv);
                                 i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                                 hb = Some(i);
                             }
+                        } else if let ServerMessage::HeartbeatAck { nonce, ref mut rtt_ms } = msg
+                            && let Some((sent_nonce, sent_at)) = last_hb
+                            && (nonce == 0 || nonce == sent_nonce)
+                        {
+                            let elapsed = sent_at.elapsed().as_millis();
+                            if elapsed < 60_000 {
+                                *rtt_ms = Some(elapsed as u32);
+                            }
+                            last_hb = None;
                         }
                         let _ = events.send(GatewayEvent::Message(msg));
                     }
@@ -318,7 +329,11 @@ async fn connect_once(
             _ = tick => {
                 let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
                 match m.heartbeat(nonce) {
-                    Ok(s) => ws.send(Message::Text(s.into())).await?,
+                    Ok(s) => {
+                        let sent_at = tokio::time::Instant::now();
+                        ws.send(Message::Text(s.into())).await?;
+                        last_hb = Some((nonce, sent_at));
+                    }
                     Err(_) => {
                         let _ = ws.close(None).await;
                         return Ok(Exit::Closed(None, "heartbeat timeout".into()));

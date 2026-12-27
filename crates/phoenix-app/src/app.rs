@@ -398,13 +398,14 @@ impl PhoenixApp {
         {
             self.channels.insert(id, t);
         }
+        let clear_unread = self.window_focused && !self.prefs.local.bobor.invisible_read;
         let Some(ch) = self.channels.get_mut(&id) else { return };
-        if self.window_focused {
+        if clear_unread {
             ch.unread = false;
             ch.mentions = 0;
         }
         let guild = ch.guild;
-        if self.window_focused {
+        if clear_unread {
             self.refresh_guild_mentions(guild);
         }
         if guild != self.sel.guild {

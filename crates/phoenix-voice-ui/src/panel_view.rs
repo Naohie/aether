@@ -110,8 +110,8 @@ pub fn ping_graph(history: &[u32]) -> impl IntoElement {
         .children((0..n).map(|i| {
             let p = i.checked_sub(off).and_then(|j| history.get(j)).copied();
             let col = match p {
-                Some(p) if p < 150 => Palette::GREEN,
-                Some(p) if p < 400 => Palette::YELLOW,
+                Some(p) if p < 250 => Palette::GREEN,
+                Some(p) if p < 500 => Palette::YELLOW,
                 Some(_) => Palette::RED,
                 None => Palette::BG_MOD_HOVER,
             };

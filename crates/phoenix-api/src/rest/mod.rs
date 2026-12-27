@@ -430,6 +430,12 @@ pub fn remove_reaction_path(channel: ChannelId, message: MessageId, emoji: &Reac
     format!("/channels/{channel}/messages/{message}/reactions/{}/0/{user}?location=Message&burst=false", emoji_segment(emoji))
 }
 
+fn retryable_transport(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        || path.ends_with("/ack")
+        || path == "/read-states/ack-bulk"
+}
+
 fn ack_token(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<Value>(bytes).ok()?.get("token")?.as_str().map(str::to_owned)
 }
@@ -709,6 +715,12 @@ impl RestClient {
                 Ok(r) => r,
                 Err(e) => {
                     self.inner.limiter.release(&route, &major);
+                    if retryable_transport(&method, path) && attempt < self.inner.max_retries {
+                        attempt += 1;
+                        tracing::warn!(%route, error = %e, "transport error, retrying");
+                        tokio::time::sleep(backoff.fail()).await;
+                        continue;
+                    }
                     return Err(e.into());
                 }
             };
@@ -1200,5 +1212,14 @@ mod tests {
         assert_eq!(message_context(&fwd), [("x-context-properties", "eyJsb2NhdGlvbiI6ImZvcndhcmRpbmcifQ==".to_owned())]);
         let v = serde_json::to_value(&fwd).unwrap();
         assert!(v.get("location").is_none());
+    }
+
+    #[test]
+    fn retryable_transport_covers_reads_and_acks_only() {
+        assert!(retryable_transport(&Method::GET, "/users/@me"));
+        assert!(retryable_transport(&Method::HEAD, "/users/@me"));
+        assert!(retryable_transport(&Method::POST, "/channels/1/messages/2/ack"));
+        assert!(retryable_transport(&Method::POST, "/read-states/ack-bulk"));
+        assert!(!retryable_transport(&Method::POST, "/channels/1/messages"));
     }
 }

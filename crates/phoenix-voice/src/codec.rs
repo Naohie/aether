@@ -214,7 +214,7 @@ impl VideoEncoderConfig {
             min_bitrate_bps: if screen { DESKTOP_MIN_BPS } else { VIDEO_FLOOR_BPS }.min(bitrate_bps),
             target_bitrate_bps: if screen { DESKTOP_TARGET_BPS.min(bitrate_bps) } else { bitrate_bps },
             h264_profile,
-            keyframe_interval: if screen { fps.max(1) } else { fps.saturating_mul(4) },
+            keyframe_interval: if screen { fps.saturating_mul(2).max(1) } else { fps.saturating_mul(4) },
         }
     }
 }

@@ -245,8 +245,8 @@ impl VoiceUi {
     pub fn quality(&self) -> Quality {
         match self.ping_ms {
             None => Quality::Unknown,
-            Some(p) if p < 150 => Quality::Good,
-            Some(p) if p < 400 => Quality::Fair,
+            Some(p) if p < 250 => Quality::Good,
+            Some(p) if p < 500 => Quality::Fair,
             Some(_) => Quality::Bad,
         }
     }
@@ -284,6 +284,14 @@ mod tests {
         v.apply(VoiceUiEvent::Speaking { user: Id(5), speaking: true });
         assert!(v.is_speaking(Id(5)));
         assert_eq!(v.quality(), Quality::Good);
+        v.apply(VoiceUiEvent::Ping(249));
+        assert_eq!(v.quality(), Quality::Good);
+        v.apply(VoiceUiEvent::Ping(250));
+        assert_eq!(v.quality(), Quality::Fair);
+        v.apply(VoiceUiEvent::Ping(499));
+        assert_eq!(v.quality(), Quality::Fair);
+        v.apply(VoiceUiEvent::Ping(500));
+        assert_eq!(v.quality(), Quality::Bad);
         v.apply(VoiceUiEvent::Speaking { user: Id(5), speaking: false });
         assert!(!v.is_speaking(Id(5)));
         v.apply(VoiceUiEvent::Speaking { user: Id(6), speaking: true });

@@ -274,6 +274,8 @@ pub fn ddagrab_args(output_idx: u32, config: &VideoEncoderConfig, native_size: O
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
+        "-filter_threads".into(),
+        host_filter_threads().to_string(),
         "-f".into(),
         "lavfi".into(),
         "-i".into(),
@@ -663,15 +665,42 @@ pub fn ivf_frame(codec: Codec, frame: &[u8], pts: u64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub fn adaptive_filter_threads(cores: usize) -> u32 {
+    (cores / 2).clamp(1, 4) as u32
+}
+
+pub fn host_cores() -> usize {
+    std::thread::available_parallelism().map(usize::from).unwrap_or(2)
+}
+
+pub fn host_filter_threads() -> u32 {
+    adaptive_filter_threads(host_cores())
+}
+
+pub fn software_av1_max(requested: (u32, u32), cores: usize) -> (u32, u32) {
+    if cores >= 8 {
+        requested
+    } else if cores >= 6 {
+        (requested.0.min(1920), requested.1.min(1080))
+    } else {
+        (requested.0.min(1280), requested.1.min(720))
+    }
+}
+
 pub fn decode_args(codec: Codec, max: (u32, u32), hwaccel: Option<&str>, dav1d: bool) -> Vec<String> {
+    decode_args_for_cores(codec, max, hwaccel, dav1d, host_cores())
+}
+
+pub fn decode_args_for_cores(codec: Codec, max: (u32, u32), hwaccel: Option<&str>, dav1d: bool, cores: usize) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error"].map(String::from).to_vec();
     let software_av1 = codec == Codec::Av1 && hwaccel.is_none();
-    let max = if software_av1 { (max.0.min(1280), max.1.min(720)) } else { max };
+    let max = if software_av1 { software_av1_max(max, cores) } else { max };
     if let Some(h) = hwaccel {
         a.extend(["-hwaccel".into(), h.into()]);
     }
-    let threads = if software_av1 { "6" } else { "2" };
-    a.extend(["-filter_threads", "1", "-threads", threads, "-probesize", "32", "-analyzeduration", "0", "-flags", "low_delay"].map(String::from));
+    let filter_threads = adaptive_filter_threads(cores).to_string();
+    let threads = if software_av1 { (cores / 2).clamp(2, 6).to_string() } else { (cores / 4).clamp(2, 4).to_string() };
+    a.extend(["-filter_threads", &filter_threads, "-threads", &threads, "-probesize", "32", "-analyzeduration", "0", "-flags", "low_delay"].map(String::from));
     if codec == Codec::Av1 {
         if hwaccel.is_some() {
             a.extend(["-c:v", "av1"].map(String::from));
@@ -1090,6 +1119,7 @@ mod tests {
         assert!(!native_nvenc.iter().any(|a| a == "-ldkfs"));
         assert!(native_nvenc.windows(2).any(|w| w == ["-bufsize", "15000k"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-bsf:v", "dump_extra"]));
+        assert!(native_nvenc.windows(2).any(|w| w[0] == "-filter_threads"));
         assert!(native_nvenc.windows(2).any(|w| w == ["-profile:v", "main"]));
         assert!(native_nvenc.windows(2).any(|w| w == ["-aud", "1"]));
 
@@ -1144,9 +1174,16 @@ mod tests {
         assert!(pos("-hwaccel") < pos("-i"));
         assert!(pos("av1") < pos("-i"));
         assert!(!a.iter().any(|x| x == "libdav1d"));
-        let software = decode_args(Codec::Av1, (1280, 720), None, true);
-        assert!(software.windows(2).any(|pair| pair == ["-c:v", "libdav1d"]));
-        assert!(software.windows(2).any(|pair| pair == ["-threads", "6"]));
+        let software_12 = decode_args_for_cores(Codec::Av1, (2560, 1440), None, true, 12);
+        assert!(software_12.windows(2).any(|pair| pair == ["-c:v", "libdav1d"]));
+        assert!(software_12.windows(2).any(|pair| pair == ["-threads", "6"]));
+        assert!(software_12.windows(2).any(|pair| pair == ["-filter_threads", "4"]));
+        assert!(software_12.iter().any(|x| x.contains("min(iw,2560)")));
+        let software_6 = decode_args_for_cores(Codec::Av1, (2560, 1440), None, true, 6);
+        assert!(software_6.iter().any(|x| x.contains("min(iw,1920)")));
+        let software_4 = decode_args_for_cores(Codec::Av1, (2560, 1440), None, true, 4);
+        assert!(software_4.iter().any(|x| x.contains("min(iw,1280)")));
+        assert!(software_4.windows(2).any(|pair| pair == ["-filter_threads", "2"]));
         assert_eq!(a[pos("-f") + 1], "ivf");
         assert!(a.iter().any(|x| x.contains("min(iw,1280)") && x.contains("force_original_aspect_ratio=decrease")));
         assert!(!decode_args(Codec::Vp8, (640, 360), None, true).iter().any(|x| x == "-hwaccel" || x == "libdav1d"));

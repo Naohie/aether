@@ -142,7 +142,7 @@ pub enum ServerMessage {
     Hello { heartbeat_interval_ms: f64 },
     Ready(Ready),
     SessionDescription(SessionDescription),
-    HeartbeatAck { nonce: u64 },
+    HeartbeatAck { nonce: u64, rtt_ms: Option<u32> },
     Resumed,
     Speaking { user_id: Option<String>, ssrc: u32, speaking: u32 },
     ClientsConnect { user_ids: Vec<String> },
@@ -176,6 +176,7 @@ pub fn decode_text(text: &str) -> Result<Decoded> {
         op::SESSION_DESCRIPTION => ServerMessage::SessionDescription(serde_json::from_value(d)?),
         op::HEARTBEAT_ACK => ServerMessage::HeartbeatAck {
             nonce: d.get("t").and_then(Value::as_u64).or_else(|| d.as_u64()).unwrap_or(0),
+            rtt_ms: None,
         },
         op::RESUMED => ServerMessage::Resumed,
         op::SPEAKING => ServerMessage::Speaking {

@@ -74,12 +74,23 @@ pub fn builder() -> ClientBuilder {
         .platform(wreq_util::Platform::Linux)
         .headers(false)
         .build();
-    Client::builder().emulation(emulation).http1_only()
+    Client::builder()
+        .emulation(emulation)
+        .http1_only()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(45)))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
 }
 
 #[cfg(not(feature = "chrome-tls"))]
 pub fn builder() -> ClientBuilder {
-    Client::builder().use_rustls_tls()
+    Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(45)))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
 }
 
 pub const WS_ORDER: [&str; 12] = [

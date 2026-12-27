@@ -359,7 +359,7 @@ where
                     *slot = Some(frame);
                 }
                 let elapsed = tick.elapsed();
-                let wait = Duration::from_millis(66);
+                let wait = Duration::from_millis(100);
                 if elapsed < wait {
                     std::thread::sleep(wait - elapsed);
                 }
@@ -394,7 +394,7 @@ where
         }
         if keyframe.load(Ordering::Relaxed) {
             let since = *keyframe_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(2500) && last_restart.elapsed() >= Duration::from_secs(4) {
+            if since.elapsed() >= Duration::from_millis(3500) && last_restart.elapsed() >= Duration::from_secs(6) {
                 let restart_cfg = VideoEncoderConfig::new(Codec::H264, current.width, current.height, current.fps, current.bitrate, screen);
                 if let Ok(new_direct) = super::ffmpeg::FfmpegDirectH264::spawn(output_idx, &restart_cfg, native_size) {
                     direct = new_direct;

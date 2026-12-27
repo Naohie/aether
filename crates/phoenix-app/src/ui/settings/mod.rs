@@ -71,8 +71,9 @@ pub fn sync_bobor(local: &LocalPrefs) {
     phoenix_backend::types::stream::set_custom_bitrate_mbps(local.bobor.custom_stream_bitrate_mbps);
     phoenix_desktop::sounds::set_custom_sounds(local.bobor.custom_sounds.clone());
     crate::discord_backend::SILENT_TYPING.store(local.bobor.silent_typing, std::sync::atomic::Ordering::Relaxed);
+    crate::discord_backend::INVISIBLE_READ.store(local.bobor.invisible_read, std::sync::atomic::Ordering::Relaxed);
     crate::discord_backend::NO_ACKS.store(
-        local.bobor.invisible_read || phoenix_api::rest::guard::env_agent_session(),
+        phoenix_api::rest::guard::env_agent_session(),
         std::sync::atomic::Ordering::Relaxed,
     );
     phoenix_chat_ui::bobor::sync_flags(
