@@ -354,8 +354,10 @@ struct ViewElementState {
     /// a view that was replayed keeps the ranges of an older frame, so it can only be
     /// replayed again when it was prepainted in the previous draw.
     drawn: u64,
-    /// The height a fit view had when it last rendered, used to lay it out when it is replayed.
-    fit_height: Option<Pixels>,
+    /// The height a fit view had when it last rendered, stored as
+    /// `(unsnapped_device_height, scale_factor)` so replays avoid snapping and
+    /// `scale_factor` roundtrip drift.
+    fit_height: Option<(f32, f32)>,
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
@@ -537,7 +539,9 @@ fn request_layout_view(
             Some(style) if !caching_disabled => {
                 let mut root_style = Style::default();
                 root_style.refine(style);
+                let mut fit_device_height = None;
                 if let Some((inline_accessed, global_id)) = fit {
+                    let scale_factor = window.scale_factor();
                     let height = if window.dirty_views.contains(&entity_id) || window.refreshing {
                         None
                     } else {
@@ -556,12 +560,18 @@ fn request_layout_view(
                                 fit_height: None,
                                 accessed_entities: FxHashSet::default(),
                             });
-                            let height = state.fit_height.filter(|_| state.drawn + 1 == window.draw_count);
+                            let height = state
+                                .fit_height
+                                .filter(|(_, sf)| {
+                                    state.drawn + 1 == window.draw_count
+                                        && sf.to_bits() == scale_factor.to_bits()
+                                })
+                                .map(|(h, _)| h);
                             (height, state)
                         })
                     };
                     match height {
-                        Some(height) => root_style.size.height = height.into(),
+                        Some(height) => fit_device_height = Some(height),
                         None => {
                             let ((layout_id, element), accessed) = cx.detect_accessed_entities(|cx| {
                                 let mut element = render(window, cx);
@@ -573,6 +583,9 @@ fn request_layout_view(
                     }
                 }
                 let layout_id = window.request_layout(root_style, None, cx);
+                if let Some(height) = fit_device_height {
+                    window.set_layout_device_height(layout_id, height);
+                }
                 (layout_id, None)
             }
             _ => {
@@ -633,6 +646,7 @@ fn prepaint_view(
             let prepaint_end = window.prepaint_index();
             let mut accessed_entities = accessed;
             accessed_entities.extend(more);
+            let scale_factor = window.scale_factor();
             window.with_element_state::<ViewElementState, _>(global_id.unwrap(), |_, window| {
                 (
                     (),
@@ -641,7 +655,7 @@ fn prepaint_view(
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
                         drawn: window.draw_count,
-                        fit_height: Some(bounds.size.height),
+                        fit_height: placement.map(|(_, _, device_size)| (device_size.height, scale_factor)),
                         cache_key: ViewElementCacheKey {
                             bounds,
                             placement,
@@ -708,7 +722,7 @@ fn prepaint_view(
                         None => bounds.size,
                     };
                     let laid_out = element.layout_as_root(Size::<AvailableSpace>::from(available), window, cx);
-                    if fit && laid_out.height != bounds.size.height {
+                    if fit && (laid_out.height.0 - available.height.0).abs() > 1e-3 {
                         window.on_next_frame(move |_, cx| cx.notify(entity_id));
                     }
                     element.prepaint_at(bounds.origin, window, cx);
@@ -716,6 +730,7 @@ fn prepaint_view(
                 });
 
                 let prepaint_end = window.prepaint_index();
+                let scale_factor = window.scale_factor();
 
                 (
                     Some(element),
@@ -724,7 +739,9 @@ fn prepaint_view(
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
                         drawn: window.draw_count,
-                        fit_height: fit.then_some(bounds.size.height),
+                        fit_height: fit
+                            .then(|| placement.map(|(_, _, device_size)| (device_size.height, scale_factor)))
+                            .flatten(),
                         cache_key: ViewElementCacheKey {
                             bounds,
                             placement,

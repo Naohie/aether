@@ -1236,14 +1236,17 @@ fn stream_ui(st: &State, e: super::StreamUiEvent) {
     }
 }
 
+fn stream_start_error(target: Option<Target>, running: bool) -> Option<&'static str> {
+    if target.is_none() || !running {
+        return Some("not connected to voice");
+    }
+    None
+}
+
 fn start_own_stream(st: &mut State, source: super::StreamSource, resolution: u32, fps: u32, sound: bool) {
     stop_own_stream(st, None);
-    let (Some(t), true) = (st.target, st.running.is_some()) else {
-        stream_ui(st, super::StreamUiEvent::Failed("not connected to voice".into()));
-        return;
-    };
-    if t.guild.is_none() {
-        stream_ui(st, super::StreamUiEvent::Failed("Go Live needs a server voice channel".into()));
+    if let Some(err) = stream_start_error(st.target, st.running.is_some()) {
+        stream_ui(st, super::StreamUiEvent::Failed(err.into()));
         return;
     }
     if !phoenix_voice::media::ffmpeg::available() {
@@ -2214,6 +2217,93 @@ mod tests {
         assert_eq!(
             stream_ready_to_connect(st.watches[&watch_key].rtc_server_id.as_deref(), st.watches[&watch_key].server.as_ref()),
             Some(("888".into(), "ep-watch".into(), "tok-watch".into()))
+        );
+    }
+
+    #[test]
+    fn dm_and_group_call_streams_are_allowed_and_connect() {
+        use super::{OwnStream, State, Target, Watch, on_stream_create, on_stream_server, stream_ready_to_connect, stream_start_error};
+        use phoenix_api::gateway::events::{StreamCreate, StreamServerUpdate};
+
+        let me = 1u64;
+        let ch = 300u64;
+        let owner = 2u64;
+        let dm = Target { guild: None, channel: ch };
+
+        assert_eq!(stream_start_error(None, false), Some("not connected to voice"));
+        assert_eq!(stream_start_error(Some(dm), false), Some("not connected to voice"));
+        assert_eq!(stream_start_error(Some(dm), true), None);
+
+        let own_key = format!("call:{ch}:{me}");
+        let watch_key = format!("call:{ch}:{owner}");
+
+        let make_own = || OwnStream {
+            generation: 1,
+            key: None,
+            resolution: 720,
+            fps: 30,
+            rtc_server_id: None,
+            server: None,
+            conn: None,
+            capture: None,
+            input: None,
+            input_spec: None,
+            size: None,
+            #[cfg(target_os = "linux")]
+            portal: None,
+            preview_failed: None,
+            stats: Default::default(),
+            sound_source: phoenix_voice::media::soundshare::Source::Tone,
+            sound: None,
+            audio_tx: None,
+            soundshare: None,
+        };
+        let make_watch = || Watch {
+            generation: 2,
+            owner,
+            rtc_server_id: None,
+            server: None,
+            conn: None,
+            stats: Default::default(),
+            view: None,
+            quality: None,
+            frames: Default::default(),
+        };
+
+        // Order 1: STREAM_CREATE then STREAM_SERVER_UPDATE
+        let mut st = State { target: Some(dm), own: Some(make_own()), ..Default::default() };
+        st.watches.insert(watch_key.clone(), make_watch());
+        on_stream_create(&mut st, me, &StreamCreate { stream_key: own_key.clone(), rtc_server_id: Some("111".into()), paused: false, viewer_ids: vec![] });
+        on_stream_create(&mut st, me, &StreamCreate { stream_key: watch_key.clone(), rtc_server_id: Some("222".into()), paused: false, viewer_ids: vec![] });
+        on_stream_server(&mut st, me, &StreamServerUpdate { stream_key: own_key.clone(), token: "tok-o1".into(), endpoint: Some("ep-o1".into()) });
+        on_stream_server(&mut st, me, &StreamServerUpdate { stream_key: watch_key.clone(), token: "tok-w1".into(), endpoint: Some("ep-w1".into()) });
+        assert_eq!(st.own.as_ref().unwrap().key.as_deref(), Some(own_key.as_str()));
+        assert_eq!(
+            stream_ready_to_connect(st.own.as_ref().unwrap().rtc_server_id.as_deref(), st.own.as_ref().unwrap().server.as_ref()),
+            Some(("111".into(), "ep-o1".into(), "tok-o1".into()))
+        );
+        assert_eq!(
+            stream_ready_to_connect(st.watches[&watch_key].rtc_server_id.as_deref(), st.watches[&watch_key].server.as_ref()),
+            Some(("222".into(), "ep-w1".into(), "tok-w1".into()))
+        );
+
+        // Order 2: STREAM_SERVER_UPDATE then STREAM_CREATE
+        let mut st = State { target: Some(dm), own: Some(make_own()), ..Default::default() };
+        st.watches.insert(watch_key.clone(), make_watch());
+        on_stream_server(&mut st, me, &StreamServerUpdate { stream_key: own_key.clone(), token: "tok-o2".into(), endpoint: Some("ep-o2".into()) });
+        on_stream_server(&mut st, me, &StreamServerUpdate { stream_key: watch_key.clone(), token: "tok-w2".into(), endpoint: Some("ep-w2".into()) });
+        assert!(stream_ready_to_connect(st.own.as_ref().unwrap().rtc_server_id.as_deref(), st.own.as_ref().unwrap().server.as_ref()).is_none());
+        assert!(stream_ready_to_connect(st.watches[&watch_key].rtc_server_id.as_deref(), st.watches[&watch_key].server.as_ref()).is_none());
+        on_stream_create(&mut st, me, &StreamCreate { stream_key: own_key.clone(), rtc_server_id: Some("333".into()), paused: false, viewer_ids: vec![] });
+        on_stream_create(&mut st, me, &StreamCreate { stream_key: watch_key.clone(), rtc_server_id: Some("444".into()), paused: false, viewer_ids: vec![] });
+        assert_eq!(st.own.as_ref().unwrap().key.as_deref(), Some(own_key.as_str()));
+        assert_eq!(
+            stream_ready_to_connect(st.own.as_ref().unwrap().rtc_server_id.as_deref(), st.own.as_ref().unwrap().server.as_ref()),
+            Some(("333".into(), "ep-o2".into(), "tok-o2".into()))
+        );
+        assert_eq!(
+            stream_ready_to_connect(st.watches[&watch_key].rtc_server_id.as_deref(), st.watches[&watch_key].server.as_ref()),
+            Some(("444".into(), "ep-w2".into(), "tok-w2".into()))
         );
     }
 }

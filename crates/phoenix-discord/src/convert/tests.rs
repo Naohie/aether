@@ -416,3 +416,20 @@ fn guild_unread_matches_the_full_guild_build() {
     prefs.mutes.guilds.insert(g0.0);
     check(&prefs);
 }
+
+#[test]
+fn call_create_emits_voice_flags_including_stream() {
+    let (cache, r) = ready_cache();
+    let mut a = Adapter::new(r.user.id, Prefs::from_ready(&r));
+    let raw = r#"{"channel_id":"900000000000000001","message_id":"1","ringing":[],"voice_states":[{"user_id":"200000000000000009","channel_id":"900000000000000001","session_id":"abc","self_stream":true,"self_video":true,"self_mute":false,"self_deaf":false}]}"#;
+    let e = parse_dispatch("CALL_CREATE", raw);
+    let out = a.map(&cache, &e);
+    assert!(
+        out.iter().any(|ev| matches!(
+            ev,
+            AppEvent::VoiceFlags { user: Id(200000000000000009), flags }
+                if flags.stream && flags.video
+        )),
+        "expected VoiceFlags with stream=true and video=true, got {out:?}"
+    );
+}

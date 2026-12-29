@@ -70,6 +70,15 @@ impl TaffyLayoutEngine {
         self.forget_bounds(id);
     }
 
+    /// PHOENIX PATCH (cached_fit): sets `id`'s height to an exact unsnapped
+    /// device-pixel length, avoiding snapping and `scale_factor` roundtrip drift
+    /// when replaying a content-sized cached view.
+    pub fn set_device_height(&mut self, id: LayoutId, height: f32) {
+        let mut style = self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone();
+        style.size.height = taffy::style::Dimension::length(height);
+        self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
+    }
+
     /// PHOENIX PATCH (cached view origin): the unsnapped absolute top-left of
     /// `id` in device pixels.
     pub fn unsnapped_origin(&mut self, id: LayoutId, scale_factor: f32) -> Point<f32> {

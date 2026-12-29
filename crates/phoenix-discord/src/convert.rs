@@ -1667,6 +1667,15 @@ impl Adapter {
                 out.push(AppEvent::VoiceStateUpdate { guild: v.guild_id.map(id), channel: v.channel_id.map(id), user: id(v.user_id), own });
                 out.push(AppEvent::VoiceFlags { user: id(v.user_id), flags: voice_flags(v) });
             }
+            GatewayEvent::Unknown { name, data } if name == "CALL_CREATE" || name == "CALL_UPDATE" => {
+                if let Some(states) = data.get("voice_states").and_then(Value::as_array) {
+                    for raw in states {
+                        if let Ok(v) = serde_json::from_value::<phoenix_api::models::VoiceState>(raw.clone()) {
+                            out.push(AppEvent::VoiceFlags { user: id(v.user_id), flags: voice_flags(&v) });
+                        }
+                    }
+                }
+            }
             GatewayEvent::Unknown { name, data } if name == "CHANNEL_RECIPIENT_ADD" || name == "CHANNEL_RECIPIENT_REMOVE" => {
                 if let Some(c) = data.get("channel_id").and_then(snowflake_value).and_then(|c| cache.channel(api::Snowflake(c))) {
                     out.push(AppEvent::Users(c.recipients.iter().map(user).collect()));

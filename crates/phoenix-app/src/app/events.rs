@@ -241,6 +241,10 @@ impl PhoenixApp {
                     }
                     crate::voice::VoiceUiEvent::CameraFailed(f) => crate::ui::voice_panel::media_failure_modal(f, false),
                     crate::voice::VoiceUiEvent::ScreenFailed(f) => crate::ui::voice_panel::media_failure_modal(f, true),
+                    crate::voice::VoiceUiEvent::Stream(crate::voice::StreamUiEvent::Failed(reason)) => {
+                        tracing::warn!(%reason, "screen share failed");
+                        self.parity_toast(reason.clone(), cx);
+                    }
                     _ => {}
                 }
                 let connected = matches!(e, crate::voice::VoiceUiEvent::Status(crate::voice::VoiceStatus::Connected));

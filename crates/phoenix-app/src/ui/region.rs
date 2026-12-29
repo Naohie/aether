@@ -235,3 +235,206 @@ impl Render for Region {
         crate::media::lru::tracked(kind as usize + 1, el).into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Bounds, Pixels, Render, Window, px};
+
+    use super::*;
+
+    struct FitChild {
+        renders: Rc<Cell<usize>>,
+        tall: bool,
+        inner_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for FitChild {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let h = if self.tall { 141. } else { 101. };
+            let inner_bounds = self.inner_bounds.clone();
+            fit_style(div())
+                .h(px(h))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(31.))
+                        .relative()
+                        .child(
+                            gpui::canvas(
+                                move |b, _, _| inner_bounds.set(Some(b)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                )
+        }
+    }
+
+    struct FitRoot {
+        child: Entity<FitChild>,
+        outer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for FitRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let outer_bounds = self.outer_bounds.clone();
+            div()
+                .w(px(400.))
+                .h(px(600.))
+                .flex()
+                .flex_col()
+                .child(div().flex_1())
+                .child(
+                    fit_style(div())
+                        .relative()
+                        .child(
+                            gpui::canvas(
+                                move |b, _, _| outer_bounds.set(Some(b)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            self.child
+                                .clone()
+                                .cached_fit(fit_style(StyleRefinement::default())),
+                        ),
+                )
+        }
+    }
+
+    fn draw_frame(window: gpui::WindowHandle<FitRoot>, cx: &mut gpui::TestAppContext) -> usize {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx)
+        })
+        .expect("draw window")
+    }
+
+    #[gpui::test]
+    fn cached_fit_does_not_jitter_at_fractional_scale_factors(cx: &mut gpui::TestAppContext) {
+        for scale in [1.25_f32, 1.5_f32] {
+            let renders = Rc::new(Cell::new(0));
+            let inner_bounds = Rc::new(Cell::new(None));
+            let outer_bounds = Rc::new(Cell::new(None));
+            let child = cx.new(|_| FitChild {
+                renders: renders.clone(),
+                tall: false,
+                inner_bounds: inner_bounds.clone(),
+            });
+            let window = cx.add_window(|_, _| FitRoot {
+                child: child.clone(),
+                outer_bounds: outer_bounds.clone(),
+            });
+            cx.simulate_window_scale_factor_change(window.into(), scale);
+
+            // Frame 1 at target scale factor: inline layout (add_window also draws at the
+            // default test scale factor before simulate_window_scale_factor_change runs).
+            let pending = draw_frame(window, cx);
+            assert_eq!(pending, 0, "scale {scale}: frame 1 should not schedule a follow-up frame");
+            let base_renders = renders.get();
+            assert!(base_renders >= 1, "scale {scale}: child must have rendered at least once");
+            let initial_inner = inner_bounds.get().expect("inner bounds recorded");
+            let initial_outer = outer_bounds.get().expect("outer bounds recorded");
+
+            // Frame 2: notify only root; child is clean and must hit cache with identical bounds.
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            let pending = draw_frame(window, cx);
+            assert_eq!(
+                renders.get(),
+                base_renders,
+                "scale {scale}: clean root redraw must reuse cached_fit child without re-rendering"
+            );
+            assert_eq!(
+                pending, 0,
+                "scale {scale}: clean root redraw must not schedule a spurious follow-up notify"
+            );
+            assert_eq!(
+                outer_bounds.get(),
+                Some(initial_outer),
+                "scale {scale}: outer bounds must match frame 1"
+            );
+
+            // Frame 3: notify only root again to confirm stability.
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            let pending = draw_frame(window, cx);
+            assert_eq!(renders.get(), base_renders, "scale {scale}: frame 3 must still reuse cached_fit");
+            assert_eq!(pending, 0, "scale {scale}: frame 3 must not schedule a follow-up frame");
+
+            // Frame 4: notify child directly; inner bounds must not shift vs frame 1.
+            child.update(cx, |_, cx| cx.notify());
+            let pending = draw_frame(window, cx);
+            assert_eq!(renders.get(), base_renders + 1, "scale {scale}: dirty child re-renders");
+            assert_eq!(pending, 0, "scale {scale}: frame 4 should not schedule a follow-up frame");
+            assert_eq!(
+                inner_bounds.get(),
+                Some(initial_inner),
+                "scale {scale}: inner bounds must not shift between clean and dirty frames"
+            );
+
+            // Content height change resizes and then hits cache cleanly.
+            child.update(cx, |c, cx| {
+                c.tall = true;
+                cx.notify();
+            });
+            let pending = draw_frame(window, cx);
+            assert_eq!(renders.get(), base_renders + 2, "scale {scale}: tall child re-renders");
+            assert_eq!(pending, 0, "scale {scale}: tall frame should settle");
+            let tall_outer = outer_bounds.get().expect("tall outer bounds");
+            assert!(
+                tall_outer.size.height > initial_outer.size.height,
+                "scale {scale}: outer height must grow when content grows"
+            );
+
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            let pending = draw_frame(window, cx);
+            assert_eq!(
+                renders.get(),
+                base_renders + 2,
+                "scale {scale}: clean root redraw after resize must reuse cached_fit"
+            );
+            assert_eq!(pending, 0, "scale {scale}: clean root redraw after resize must settle");
+            assert_eq!(outer_bounds.get(), Some(tall_outer));
+        }
+
+        // Scale factor change (1.25 -> 1.5) settles cleanly and hits cache afterward.
+        let renders = Rc::new(Cell::new(0));
+        let inner_bounds = Rc::new(Cell::new(None));
+        let outer_bounds = Rc::new(Cell::new(None));
+        let child = cx.new(|_| FitChild {
+            renders: renders.clone(),
+            tall: false,
+            inner_bounds,
+        });
+        let window = cx.add_window(|_, _| FitRoot {
+            child: child.clone(),
+            outer_bounds: outer_bounds.clone(),
+        });
+        cx.simulate_window_scale_factor_change(window.into(), 1.25);
+        assert_eq!(draw_frame(window, cx), 0);
+        let before = renders.get();
+
+        cx.simulate_window_scale_factor_change(window.into(), 1.5);
+        let mut pending = draw_frame(window, cx);
+        for _ in 0..2 {
+            if pending == 0 {
+                break;
+            }
+            pending = draw_frame(window, cx);
+        }
+        assert_eq!(pending, 0, "scale change must settle");
+        let after_scale = renders.get();
+        assert!(after_scale >= before);
+
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        let pending = draw_frame(window, cx);
+        assert_eq!(renders.get(), after_scale, "clean redraw after scale change must hit cache");
+        assert_eq!(pending, 0);
+    }
+}

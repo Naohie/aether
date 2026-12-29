@@ -47,13 +47,11 @@ pub fn update_quality<H: AppHost>(app: &H, q: Quality) {
 }
 
 pub fn perks<H: AppHost>(app: &H) -> Perks {
-    let guild_tier = app
-        .voice_channel()
-        .and_then(|c| app.channel(c))
-        .and_then(|c| c.guild)
-        .or(app.selected_guild())
-        .and_then(|g| app.guild(g))
-        .map_or(0, |g| g.boost_tier);
+    let guild = match app.voice_channel().and_then(|c| app.channel(c)) {
+        Some(c) => c.guild,
+        None => app.selected_guild(),
+    };
+    let guild_tier = guild.and_then(|g| app.guild(g)).map_or(0, |g| g.boost_tier);
     Perks { nitro: app.backend().premium_tier2(), guild_tier }
 }
 

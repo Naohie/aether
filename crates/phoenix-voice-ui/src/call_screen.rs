@@ -326,11 +326,12 @@ fn call_tiles<H: CallRoomHost>(app: &H, ch_id: Id, users: &[Id]) -> Vec<Tile> {
     for &u in users {
         let f = phoenix_backend::voice_flags::flags(u);
         let name = voice_user_name(app, u);
-        if f.stream && !(hide_own_stream && u == me) {
+        let streaming = f.stream || (u == me && app.voice().own_stream.is_some());
+        if streaming && !(hide_own_stream && u == me) {
             keyed.push((sort_key(true, f.video, true, &name, u), Tile { user: u, stream: true, invite: false, activity: None }));
         }
         if !hide_no_video || f.video {
-            keyed.push((sort_key(false, f.video, f.stream, &name, u), Tile { user: u, stream: false, invite: false, activity: None }));
+            keyed.push((sort_key(false, f.video, streaming, &name, u), Tile { user: u, stream: false, invite: false, activity: None }));
         }
     }
     for (app_id, _) in app.call_channel_activities(ch_id) {

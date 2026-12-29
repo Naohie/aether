@@ -6219,6 +6219,13 @@ impl Window {
         self.layout_engine.as_mut().unwrap().set_root_placement(layout_id, origin, device_size);
     }
 
+    pub(crate) fn set_layout_device_height(&mut self, layout_id: LayoutId, height: f32) {
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .set_device_height(layout_id, height);
+    }
+
     pub(crate) fn layout_device_size_unsnapped(&mut self, layout_id: LayoutId) -> Size<f32> {
         self.layout_engine.as_mut().unwrap().device_size_unsnapped(layout_id)
     }
