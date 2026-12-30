@@ -7,6 +7,7 @@ use futures::channel::mpsc::UnboundedSender;
 use super::Message;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(80);
 const MAX_LINE: u64 = 8192;
 
 const MAX_SOCKET_PATH: usize = 100;
@@ -90,7 +91,10 @@ pub fn forward(msg: &Message) -> bool {
     let Some(path) = endpoint() else { return false };
     let Some(port) = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u16>().ok()) else { return false };
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, TIMEOUT) else { return false };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    };
     let _ = s.set_write_timeout(Some(TIMEOUT));
     s.write_all(msg.encode().as_bytes()).and_then(|_| s.flush()).is_ok()
 }

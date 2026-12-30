@@ -1,5 +1,35 @@
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
 use super::*;
 use phoenix_shell_ui::frame::FrameHost;
+
+const POST_READY_SWEEP: Duration = Duration::from_secs(10);
+const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+const MEM_DIAG_DELAY: Duration = Duration::from_secs(25);
+
+struct MemHooks {
+    started: Instant,
+    was_active: bool,
+    last_sweep: Option<Instant>,
+    diag_done: bool,
+    boot_spinner_released: bool,
+}
+
+thread_local! {
+    static MEM_HOOKS: RefCell<MemHooks> = RefCell::new(MemHooks {
+        started: Instant::now(),
+        was_active: true,
+        last_sweep: None,
+        diag_done: false,
+        boot_spinner_released: false,
+    });
+}
+
+fn mem_diag_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("PHX_MEM_DIAG").is_some_and(|v| !v.is_empty() && v != "0"))
+}
 
 impl FrameHost for PhoenixApp {
     fn frame_begin(&mut self, cx: &mut Context<Self>) -> bool {
@@ -48,6 +78,86 @@ impl FrameHost for PhoenixApp {
         crate::media::emoji::sync_motion(self.prefs.synced.flag("anim-emoji"), active);
         crate::ui::settings::effects::sync(self, cx);
         crate::tts::sync(self);
+        let boot_showing = self.boot.showing();
+        let (release_boot, do_sweep, do_diag) = MEM_HOOKS.with_borrow_mut(|m| {
+            let now = Instant::now();
+            let release_boot = !boot_showing && !m.boot_spinner_released;
+            if release_boot {
+                m.boot_spinner_released = true;
+            }
+            let became_inactive = m.was_active && !active;
+            m.was_active = active;
+            let cooldown_ok = m.last_sweep.is_none_or(|t| now.duration_since(t) >= IDLE_SWEEP_INTERVAL);
+            let post_ready_ok = m.last_sweep.is_none() && now.duration_since(m.started) >= POST_READY_SWEEP;
+            let sweep = post_ready_ok
+                || (became_inactive && m.last_sweep.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2)))
+                || (!active && cooldown_ok)
+                || (now.duration_since(m.started) >= IDLE_SWEEP_INTERVAL && cooldown_ok);
+            if sweep {
+                m.last_sweep = Some(now);
+            }
+            let diag = mem_diag_enabled() && !m.diag_done && now.duration_since(m.started) >= MEM_DIAG_DELAY;
+            if diag {
+                m.diag_done = true;
+            }
+            (release_boot, sweep, diag)
+        });
+        if release_boot {
+            if let Some(img) = phoenix_desktop::splash::release_spinner() {
+                cx.release_image_asset(&img, window);
+            }
+            crate::memory::trim_current_thread();
+            crate::memory::release_soon();
+        }
+        if do_sweep {
+            cx.sweep_image_assets(window);
+            crate::media::lru::sweep_idle(window, cx);
+            crate::memory::trim_current_thread();
+            for _ in 0..2 {
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::memory::trim_current_thread();
+                    })
+                    .detach();
+            }
+            let rt = phoenix_api::net::handle();
+            for _ in 0..2 {
+                rt.spawn(async move {
+                    crate::memory::trim_current_thread();
+                });
+            }
+            crate::memory::release_soon();
+        }
+        if do_diag {
+            let (shown, left, packed, items) = crate::media::lru::chat()
+                .map(|c| {
+                    let g = c.read(cx);
+                    let (s, l, p) = g.footprint();
+                    (s, l, p, g.len())
+                })
+                .unwrap_or((0, 0, 0, 0));
+            let (gpui_img_bytes, gpui_img_items) = cx.image_asset_cache_stats();
+            let msg_channels = self.messages.len();
+            let msg_total: usize = self.messages.values().map(|e| e.msgs.len()).sum();
+            let members_total: usize = self.members.values().map(Vec::len).sum();
+            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            eprintln!(
+                "PHX_MEM_DIAG lru_shown_mib={:.1} lru_left_mib={:.1} lru_packed_mib={:.1} lru_items={} gpui_img_mib={:.1} gpui_img_items={} guilds={} channels={} users={} members={} msg_channels={} msg_total={} presences={}",
+                mib(shown),
+                mib(left),
+                mib(packed),
+                items,
+                mib(gpui_img_bytes),
+                gpui_img_items,
+                self.guilds.len(),
+                self.channels.len(),
+                self.users.len(),
+                members_total,
+                msg_channels,
+                msg_total,
+                self.presences.len()
+            );
+        }
     }
 
     fn frame_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {

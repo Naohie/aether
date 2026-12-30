@@ -2,7 +2,19 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_secs(2);
-const PERIOD: Duration = Duration::from_secs(90);
+const PERIOD: Duration = Duration::from_secs(45);
+
+static TRIM_HOOK: OnceLock<fn()> = OnceLock::new();
+
+pub fn register_trimmer(f: fn()) {
+    let _ = TRIM_HOOK.set(f);
+}
+
+pub fn trim_current_thread() {
+    let t0 = Instant::now();
+    trim();
+    crate::perf::span("malloc_trim", t0);
+}
 
 struct Trimmer {
     due: Mutex<Option<Instant>>,
@@ -57,8 +69,12 @@ fn run() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim() {
+    if let Some(f) = TRIM_HOOK.get() {
+        f();
+        return;
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only returns free heap pages to the kernel.
     unsafe {
         libc::malloc_trim(0);
@@ -85,5 +101,12 @@ pub fn map_file(_: &std::path::Path) -> Option<&'static [u8]> {
     None
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn trim() {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_current_thread_runs_safely() {
+        trim_current_thread();
+    }
+}

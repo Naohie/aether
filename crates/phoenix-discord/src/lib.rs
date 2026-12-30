@@ -320,7 +320,10 @@ async fn connect(inner: Arc<Inner>, token: Secret, remember: bool) -> Result<Rea
         if let Some(snapshot::Core { cache, ready, adapter, .. }) = core {
             let data = convert::build_ready(&cache, &ready, &adapter.prefs);
             phoenix_base::perf::span("resume_session_built", t0);
-            return Ok(start_session(&inner, rest, gateway, cache, &ready, adapter, rx, data));
+            let data = start_session(&inner, rest, gateway, cache, &ready, adapter, rx, data);
+            drop(ready);
+            phoenix_base::memory::trim_current_thread();
+            return Ok(data);
         }
         gateway.shutdown();
         (gateway, rx) = Gateway::spawn(identify);
@@ -384,6 +387,8 @@ async fn connect(inner: Arc<Inner>, token: Secret, remember: bool) -> Result<Rea
     phoenix_base::perf::span("ready_built", t0);
     let adapter = Adapter::new(ready.user.id, prefs);
     let data = start_session(&inner, rest, gateway, cache, &ready, adapter, rx, data);
+    drop(ready);
+    phoenix_base::memory::trim_current_thread();
     if let Some(s) = inner.session.lock().clone() {
         self_presence::resend(&s);
     }
@@ -455,6 +460,7 @@ fn start_session(
         convert::voice_flag_events(&session.cache, Some(g.id)).into_iter().for_each(|e| inner.emit(e));
     }
     history::warm_recent(inner, &session);
+    phoenix_base::memory::release_soon();
     tokio::spawn(pump(inner.clone(), session, rx));
     data
 }

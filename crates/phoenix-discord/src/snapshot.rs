@@ -29,10 +29,18 @@ use super::{
 
 const NAMES: [&str; 2] = ["READY", "READY_SUPPLEMENTAL"];
 const RESUME_WINDOW: Duration = Duration::from_secs(150);
-const JOURNAL_CAP: u64 = 48 * 1024 * 1024;
+const JOURNAL_CAP: u64 = 6 * 1024 * 1024;
 const COMPACT_AT: usize = 8192;
 const COALESCE: Duration = Duration::from_secs(1);
 const JOURNAL_BUFFER: usize = 64 * 1024;
+
+fn should_skip_journal_event(name: &str) -> bool {
+    matches!(name, "TYPING_START" | "GUILD_MEMBER_LIST_UPDATE")
+}
+
+fn should_read_journal(fresh: bool, size_bytes: u64) -> bool {
+    fresh && size_bytes > 0 && size_bytes <= JOURNAL_CAP
+}
 
 pub fn dir() -> Option<PathBuf> {
     Some(phoenix_base::paths::cache_dir()?.join("session"))
@@ -121,7 +129,7 @@ impl Files {
                     write_atomic(&p, r.raw.as_str().as_bytes());
                 }
             }
-            "TYPING_START" => {}
+            other if should_skip_journal_event(other) => {}
             _ => {
                 if self.journal.is_none() && self.size == 0 && exists() {
                     self.journal = open_private(&self.jp, true).ok().map(|f| BufWriter::with_capacity(JOURNAL_BUFFER, f));
@@ -205,7 +213,7 @@ fn writer_handle() -> &'static Writer {
 pub fn hook() -> RawDispatchHook {
     let w = writer_handle();
     Arc::new(move |name: &str, raw: RawPayload, seq: Option<u64>| {
-        if name == "TYPING_START" {
+        if should_skip_journal_event(name) {
             return;
         }
         let rec = Rec { name: name.to_owned(), raw, seq };
@@ -260,10 +268,21 @@ struct Stored {
     journal: Option<Vec<u8>>,
 }
 
-fn read_all() -> Option<Stored> {
+fn read_all(include_journal: bool) -> Option<Stored> {
     let ready = fs::read_to_string(file("READY")?).ok()?;
     let supplemental = file("READY_SUPPLEMENTAL").and_then(|p| fs::read_to_string(p).ok());
-    let journal = journal_path().and_then(|p| fs::read(p).ok());
+    let journal = if include_journal {
+        journal_path().and_then(|p| {
+            let len = fs::metadata(&p).ok()?.len();
+            if !should_read_journal(true, len) {
+                let _ = fs::remove_file(&p);
+                return None;
+            }
+            fs::read(p).ok()
+        })
+    } else {
+        None
+    };
     Some(Stored { ready, supplemental, journal })
 }
 
@@ -297,7 +316,7 @@ fn hint(fresh: bool, raw: &str, journal: Option<&[u8]>) -> Option<ResumeState> {
 
 fn load(fresh: bool, hint_tx: mpsc::Sender<Option<ResumeState>>) -> Option<Loaded> {
     let t0 = std::time::Instant::now();
-    let Some(Stored { ready: raw, supplemental, journal }) = read_all() else {
+    let Some(Stored { ready: raw, supplemental, journal }) = read_all(fresh) else {
         let _ = hint_tx.send(None);
         return None;
     };
@@ -315,13 +334,18 @@ fn load(fresh: bool, hint_tx: mpsc::Sender<Option<ResumeState>>) -> Option<Loade
     let mut people = Vec::new();
     if let Some(sup) = supplemental {
         let ev = parse_dispatch("READY_SUPPLEMENTAL", &sup);
+        drop(sup);
         if matches!(ev, GatewayEvent::ReadySupplemental(_)) {
             cache.apply(&ev);
             people.extend(presence_events(nav::on_gateway(&cache, &ev)));
             people.extend(presence_events(adapter.map(&cache, &ev)));
         }
     }
-    let last_seq = journal.and_then(|j| replay(&j, &cache, &mut adapter, &mut people, me));
+    let last_seq = journal.and_then(|j| {
+        let seq = replay(&j, &cache, &mut adapter, &mut people, me);
+        drop(j);
+        seq
+    });
     compact_people(&mut people, me);
     phoenix_base::perf::span("snapshot_replayed", t0);
     let data = convert::build_ready(&cache, &ready, &adapter.prefs);
@@ -336,6 +360,7 @@ fn load(fresh: bool, hint_tx: mpsc::Sender<Option<ResumeState>>) -> Option<Loade
         .flatten()
         .map(|seq| ResumeState { session_id: ready.session_id.clone(), resume_url: ready.resume_gateway_url.clone(), seq });
     let core = resume.is_some().then(|| Core { cache, ready, adapter, resume });
+    phoenix_base::memory::trim_current_thread();
     Some(((data, events), core))
 }
 
@@ -472,6 +497,7 @@ pub fn settle() {
         s.core = None;
         Some(())
     });
+    phoenix_base::memory::trim_current_thread();
 }
 
 pub fn take_core(hint: &ResumeState) -> Option<Core> {
@@ -600,5 +626,17 @@ mod tests {
         let again = fs::OpenOptions::new().read(true).write(true).open(&p).unwrap();
         assert!(matches!(again.try_lock(), Err(fs::TryLockError::WouldBlock)));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn skips_stale_or_oversized_journal_and_ephemeral_events() {
+        assert!(!should_read_journal(false, 1024));
+        assert!(!should_read_journal(true, 0));
+        assert!(should_read_journal(true, 1024));
+        assert!(should_read_journal(true, JOURNAL_CAP));
+        assert!(!should_read_journal(true, JOURNAL_CAP + 1));
+        assert!(should_skip_journal_event("TYPING_START"));
+        assert!(should_skip_journal_event("GUILD_MEMBER_LIST_UPDATE"));
+        assert!(!should_skip_journal_event("MESSAGE_CREATE"));
     }
 }

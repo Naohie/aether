@@ -13,12 +13,12 @@ use gpui::{
     ParentElement, Pixels, RenderImage, Resource, SharedString, Styled, WeakEntity, Window, hash,
 };
 
-pub const BUDGET_BYTES: u64 = 80 * 1024 * 1024;
-pub const RECENT_EXTRA_BYTES: u64 = 120 * 1024 * 1024;
-const HOT_IDLE_BYTES: u64 = 32 * 1024 * 1024;
-const COLD_MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub const BUDGET_BYTES: u64 = 20 * 1024 * 1024;
+pub const RECENT_EXTRA_BYTES: u64 = 6 * 1024 * 1024;
+const HOT_IDLE_BYTES: u64 = 4 * 1024 * 1024;
+const COLD_MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const COLD_LEVEL: i32 = 1;
-const RECENT_CONTEXTS: usize = 14;
+const RECENT_CONTEXTS: usize = 6;
 const KEEP_FRAMES: u64 = 2;
 const KEEP_FOR: Duration = Duration::from_secs(5);
 const MAX_FAILED_ITEMS: usize = 512;
@@ -334,6 +334,31 @@ impl LruImageCache {
         self.items.is_empty()
     }
 
+    pub fn sweep_idle(&mut self, window: &mut Window, cx: &mut App) {
+        self.evict(0, window, cx);
+        let mut dropped_keys = Vec::new();
+        for (&k, e) in &mut self.items {
+            e.cold = None;
+            if e.item.is_none() && e.still.is_none() && e.warm.is_none() && !e.packing {
+                dropped_keys.push(k);
+            }
+        }
+        if !dropped_keys.is_empty() {
+            READY.with_borrow_mut(|r| {
+                for k in &dropped_keys {
+                    r.remove(k);
+                }
+            });
+            for k in dropped_keys {
+                self.items.remove(&k);
+            }
+        }
+        self.retired.shrink_to_fit();
+        if self.items.capacity() > self.items.len() * 2 + 64 {
+            self.items.shrink_to_fit();
+        }
+    }
+
     pub fn footprint(&self) -> (u64, u64, u64) {
         let current = CONTEXT.get();
         let (mut shown, mut left, mut packed) = (0, 0, 0);
@@ -520,7 +545,6 @@ impl ImageCache for LruImageCache {
             } else {
                 entry.still = Some(img);
             }
-            entry.cold = Some(c);
             entry.bytes = None;
         }
         let out = if let Some(warm) = entry.warm.clone() {
@@ -568,6 +592,12 @@ pub fn init(cx: &mut App) {
 
 pub fn chat() -> Option<Entity<LruImageCache>> {
     SHARED.with_borrow(|s| s.as_ref()?.upgrade())
+}
+
+pub fn sweep_idle(window: &mut Window, cx: &mut App) {
+    if let Some(cache) = chat() {
+        cache.update(cx, |c, cx| c.sweep_idle(window, cx));
+    }
 }
 
 pub fn cached(image: gpui::Img) -> gpui::Img {

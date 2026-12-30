@@ -114,6 +114,7 @@ impl CachingHttpClient {
                     let total = evict_dir(&bg.dir, bg.cap);
                     bg.used.fetch_add(total, Ordering::Relaxed);
                     bg.evicting.store(false, Ordering::Release);
+                    phoenix_base::memory::trim_current_thread();
                 })
                 .ok();
             s

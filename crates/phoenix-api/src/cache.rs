@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::gateway::GatewayEvent;
 use crate::models::*;
 
-pub const DEFAULT_MESSAGE_CAP: usize = 200;
-pub const MESSAGE_CHANNEL_CAP: usize = 96;
+pub const DEFAULT_MESSAGE_CAP: usize = 100;
+pub const MESSAGE_CHANNEL_CAP: usize = 24;
 
 #[derive(Default)]
 struct State {
@@ -194,6 +194,10 @@ impl Cache {
         self.inner.state.read().read_state.clone()
     }
 
+    pub fn take_read_state(&self) -> Option<Value> {
+        self.inner.state.write().read_state.take()
+    }
+
     pub fn guild_permissions(&self, id: GuildId) -> Permissions {
         let state = self.inner.state.read();
         let (Some(me), Some(guild)) = (&state.me, state.guilds.get(&id)) else {
@@ -304,6 +308,13 @@ impl Cache {
                     s.relationships.insert(rel.id, Arc::new(rel.clone()));
                 }
                 s.read_state = r.read_state.clone();
+                s.users.shrink_to_fit();
+                s.guilds.shrink_to_fit();
+                s.channels.shrink_to_fit();
+                s.guild_channels.shrink_to_fit();
+                s.private_channels.shrink_to_fit();
+                s.members.shrink_to_fit();
+                s.relationships.shrink_to_fit();
             }
             GatewayEvent::ReadySupplemental(r) => {
                 for g in &r.guilds {

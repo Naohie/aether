@@ -7,7 +7,41 @@ use phoenix_app::{assets::Assets, backend::Backend, discord_backend::DiscordBack
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+    fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+}
+
+fn configure_allocator() {
+    // Verified option ordinals from libmimalloc-sys-0.1.49 (v3).
+    const MI_OPTION_ARENA_EAGER_COMMIT: std::ffi::c_int = 4;
+    const MI_OPTION_PURGE_DECOMMITS: std::ffi::c_int = 5;
+    const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+    const MI_OPTION_ARENA_PURGE_MULT: std::ffi::c_int = 24;
+    const MI_OPTION_GENERIC_COLLECT: std::ffi::c_int = 34;
+    const MI_OPTION_PAGE_RECLAIM_ON_FREE: std::ffi::c_int = 35;
+    const MI_OPTION_PAGE_FULL_RETAIN: std::ffi::c_int = 36;
+    const MI_OPTION_PAGE_COMMIT_ON_DEMAND: std::ffi::c_int = 40;
+    const MI_OPTION_PAGE_CROSS_THREAD_MAX_RECLAIM: std::ffi::c_int = 42;
+    const MI_OPTION_MINIMAL_PURGE_SIZE: std::ffi::c_int = 44;
+    // SAFETY: called once at the start of main() before spawning worker threads.
+    unsafe {
+        mi_option_set(MI_OPTION_ARENA_EAGER_COMMIT, 0);
+        mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
+        mi_option_set(MI_OPTION_PURGE_DELAY, 50);
+        mi_option_set(MI_OPTION_ARENA_PURGE_MULT, 1);
+        mi_option_set(MI_OPTION_GENERIC_COLLECT, 1000);
+        mi_option_set(MI_OPTION_PAGE_RECLAIM_ON_FREE, 1);
+        mi_option_set(MI_OPTION_PAGE_FULL_RETAIN, 0);
+        mi_option_set(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
+        mi_option_set(MI_OPTION_PAGE_CROSS_THREAD_MAX_RECLAIM, 32);
+        mi_option_set(MI_OPTION_MINIMAL_PURGE_SIZE, 64);
+    }
+    phoenix_base::memory::register_trimmer(|| unsafe { mi_collect(true) });
+}
+
 fn main() {
+    configure_allocator();
     phoenix_app::perf::start();
     phoenix_app::logging::init();
     let restarted = phoenix_desktop::updater::wait_for_restarted_instance();

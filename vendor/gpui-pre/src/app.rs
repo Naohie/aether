@@ -3158,6 +3158,46 @@ impl App {
         }
     }
 
+    /// Returns the current tracked byte size and entry count of GPUI's fallback image asset cache.
+    pub fn image_asset_cache_stats(&self) -> (u64, usize) {
+        (self.image_assets.bytes, self.image_assets.entries.len())
+    }
+
+    /// Drops off-screen fallback image assets that exceed the idle budget and shrinks slack map capacity.
+    pub fn sweep_image_assets(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        let mut on_screen: FxHashSet<(TypeId, u64)> = FxHashSet::default();
+        let frames = self
+            .windows
+            .values()
+            .flatten()
+            .map(|w| &**w)
+            .chain(std::iter::once(&*window))
+            .flat_map(|w| [&w.rendered_frame, &w.next_frame]);
+        for frame in frames {
+            on_screen.extend(frame.used_image_assets.iter().copied());
+        }
+        for (id, image) in self.image_assets.evict(now, &on_screen) {
+            self.loading_assets.remove(&id);
+            self.drop_image(image, Some(window));
+        }
+        if self.image_assets.entries.capacity() > self.image_assets.entries.len() * 2 + 64 {
+            self.image_assets.entries.shrink_to_fit();
+        }
+    }
+
+    /// Immediately removes a decoded `Arc<Image>` from GPUI's fallback asset cache and drops its atlas tiles.
+    pub fn release_image_asset(&mut self, image: &Arc<crate::Image>, window: &mut Window) {
+        let id = (
+            TypeId::of::<crate::AssetLogger<crate::ImageDecoder>>(),
+            hash(image),
+        );
+        self.loading_assets.remove(&id);
+        if let Some(render_img) = self.image_assets.take(&id) {
+            self.drop_image(render_img, Some(window));
+        }
+    }
+
     /// Check whether an asset is present in GPUI's cache (loading or loaded),
     /// without fetching it.
     #[cfg(any(test, feature = "test-support"))]
@@ -3935,7 +3975,7 @@ mod test {
 
 // PHOENIX PATCH: bounded cache of the images GPUI decodes for `img` sources that
 // have no image cache of their own.
-const IMAGE_ASSET_BUDGET: u64 = 64 * 1024 * 1024;
+const IMAGE_ASSET_BUDGET: u64 = 16 * 1024 * 1024;
 const IMAGE_ASSET_GRACE: Duration = Duration::from_secs(5);
 const IMAGE_ASSET_SWEEP: Duration = Duration::from_secs(1);
 
@@ -3962,9 +4002,13 @@ impl ImageAssetLru {
     }
 
     fn forget(&mut self, id: &(TypeId, u64)) {
-        if let Some(old) = self.entries.remove(id) {
-            self.bytes -= old.1;
-        }
+        let _ = self.take(id);
+    }
+
+    fn take(&mut self, id: &(TypeId, u64)) -> Option<Arc<RenderImage>> {
+        let old = self.entries.remove(id)?;
+        self.bytes -= old.1;
+        Some(old.2)
     }
 
     fn evict(&mut self, now: Instant, on_screen: &FxHashSet<(TypeId, u64)>) -> Vec<((TypeId, u64), Arc<RenderImage>)> {
@@ -4063,7 +4107,7 @@ mod image_asset_lru_tests {
     fn only_images_idle_past_the_grace_are_evicted_and_only_down_to_the_budget() {
         let mut lru = ImageAssetLru::default();
         let t0 = Instant::now();
-        let big = 2048;
+        let big = 1024;
         let ids: Vec<(TypeId, u64)> = (0..10).map(|i| (TypeId::of::<u8>(), i)).collect();
         for id in &ids[..5] {
             lru.touch(*id, &decoded(big), t0);

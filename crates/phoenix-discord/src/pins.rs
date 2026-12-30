@@ -54,7 +54,7 @@ pub fn init(cache: &Cache) {
     for g in cache.guilds() {
         chans.extend(cache.guild_channels(g.id).iter().map(|c| channel_pin(c)));
     }
-    *state() = Some(build(chans, cache.read_state().as_ref()));
+    *state() = Some(build(chans, cache.take_read_state().as_ref()));
 }
 
 fn set_last(c: u64, last: i64) {

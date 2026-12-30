@@ -132,7 +132,7 @@ impl Anim {
         let fps = root.get("fr").and_then(Value::as_f64).filter(|f| *f > 0.).unwrap_or(60.);
         let markers = markers(&root).into_iter().map(|(k, m)| (k.to_owned(), m)).collect();
         let json = serde_json::to_vec(&root).unwrap_or_default().into_boxed_slice();
-        Anim { json, tree: Mutex::new(Some((Arc::new(root), Instant::now()))), fps, markers }
+        Anim { json, tree: Mutex::new(None), fps, markers }
     }
 
     pub fn root(&self) -> Option<Arc<Value>> {

@@ -1,5 +1,20 @@
 use reqwest::Method;
+use serde::Deserialize;
 use serde_json::Value;
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedExperiments {
+    pub assignments: Vec<(u32, i64)>,
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawExperiments {
+    #[serde(default)]
+    fingerprint: Option<String>,
+    #[serde(default)]
+    assignments: Vec<Value>,
+}
 
 use super::RestClient;
 use crate::error::Result;
@@ -89,10 +104,23 @@ impl RestClient {
         super::context::location(Some(&route))
     }
 
-    pub async fn fetch_experiments(&self) -> Result<Value> {
+    pub async fn fetch_experiments(&self) -> Result<CachedExperiments> {
         self.inner
             .experiments
-            .get_or_try_init(|| async { self.request_json_with(Method::GET, PATH, None, &self.experiments_context()).await })
+            .get_or_try_init(|| async {
+                let (_, bytes) = self.raw_with(Method::GET, PATH, super::Body::None, 0, &self.experiments_context()).await?;
+                let raw: RawExperiments = serde_json::from_slice(&bytes)?;
+                let assignments = raw
+                    .assignments
+                    .iter()
+                    .filter_map(|a| {
+                        let a = a.as_array()?;
+                        let hash = u32::try_from(a.first()?.as_u64()?).ok()?;
+                        Some((hash, a.get(2)?.as_i64()?))
+                    })
+                    .collect();
+                Ok(CachedExperiments { assignments, fingerprint: raw.fingerprint })
+            })
             .await
             .cloned()
     }
@@ -100,7 +128,7 @@ impl RestClient {
     pub async fn user_experiments(&self) -> Result<Vec<(u32, i64)>> {
         let mut out = apex();
         match self.fetch_experiments().await {
-            Ok(v) => out.extend(assignments(&v)),
+            Ok(e) => out.extend(e.assignments),
             Err(e) if out.is_empty() => return Err(e),
             Err(_) => {}
         }

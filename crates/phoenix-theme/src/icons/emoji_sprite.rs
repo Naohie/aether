@@ -23,8 +23,8 @@ pub struct Sprite {
 
 impl Sprite {
     fn new(colored: Vec<u8>, mask: Vec<u8>) -> Option<Self> {
-        let decoded = Arc::new((decode_bytes(&colored)?, decode_bytes(&mask)?));
-        Some(Sprite { colored: colored.into(), mask: mask.into(), decoded: Mutex::new(Some((decoded, Instant::now()))) })
+        let _ = (decode_bytes(&colored)?, decode_bytes(&mask)?);
+        Some(Sprite { colored: colored.into(), mask: mask.into(), decoded: Mutex::new(None) })
     }
 
     fn decoded(&self) -> Option<Decoded> {

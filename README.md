@@ -11,53 +11,78 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue" alt="License: Apache-2.0 OR MIT">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey" alt="Platforms">
+  <img src="https://img.shields.io/badge/platform-Windows%20(releases)%20%7C%20Linux%2FmacOS%20(source)-lightgrey" alt="Platforms">
   <img src="https://img.shields.io/badge/status-beta-orange" alt="Status: beta">
 </p>
+
+## Benchmarks: Official Discord vs Aether (`v0.1.4`)
+
+Measured locally on **Windows 11 Pro** (Ryzen 5 7500F, GTX 1660 SUPER, 31.6 GB RAM) on the same real Discord account, **3 repeats per client (medians)** — full raw runs, instrumented runs, and `v0.1.3` → `v0.1.4` progression in [`benchmarks.md`](benchmarks.md). Aether ran with a custom wallpaper, live GPU `fireflies`, and glass panels **enabled**.
+
+| Metric | Official Discord (`app-1.0.9275`) | Aether (`v0.1.4`) | Scenario |
+| --- | --- | --- | --- |
+| **Processes** | `6` *(+2 `DiscordSystemHelper` separate)* | **`1`** *(73–75 threads)* | Summed process count |
+| **Idle RAM — Private Working Set** | `573.0 MiB` *(554.6–651.8)* | **`154.3 MiB`** *(138.3–156.5)* | 30 s after normal launch (Task Manager *Memory*) |
+| **Idle RAM — Total Working Set (RSS)** | `1072.1 MiB` *(1055.4–1151.0)* | **`221.2 MiB`** *(205.0–223.2)* | 30 s after normal launch (`WorkingSet64`) |
+| **Idle RAM — Private Bytes (Commit)** | `811.7 MiB` *(714.0–819.4)* | **`328.7 MiB`** *(304.5–331.8)* | 30 s after normal launch (`PrivateMemorySize64`) |
+| **Startup to usable UI** | `4.28 s` *(3.22–8.87 s; 1st run `8.87 s`)* | **`0.51 s`** first frame / **`0.75 s`** usable UI | Fresh start (`PHX_TIMINGS=1`; boot screen gone `0.97 s`) |
+| **Install / binary size** | `521.4 MiB` (`app-1.0.9275` dir) | **`72.2 MiB`** (`.exe`) / **`29.8 MiB`** (`.zip`) | Full bundle vs standalone binary |
+
+*Compared to `v0.1.3` (`301.7 MiB` PrivateWS / `756.1 MiB` Commit / `5.05 s`), `v0.1.4` cuts PrivateWS by **48.9%**, Commit by **56.5%**, and startup time by **6.7×**. Voice channel and screen-share RAM are not yet measured automatically (see [`benchmarks.md`](benchmarks.md)).*
 
 > [!WARNING]
 > **Aether is not affiliated with, endorsed by, or sponsored by Discord Inc.**
 > "Discord" and the Discord logo are trademarks of Discord Inc. This is an independent, unofficial project.
-> Third-party clients are against Discord's Terms of Service and can get your account limited or banned. Use it at your own risk.
+> Third-party clients violate Discord's Terms of Service and can get your account limited or banned. Use it at your own risk.
 
 Aether is my fork of **[Discord Phoenix (`RoxasYTB/project-phoenix`)](https://github.com/RoxasYTB/project-phoenix)**, mostly focused on making it nicer to daily-drive on Windows: fixing private calls and screen-share audio, tweaking the UI a bit to my own taste, and adding built-in customization like wallpapers, live effects, themes, and everyday chat/voice tools without needing plugins.
 
 It is dual-licensed under Apache-2.0 OR MIT. See [`NOTICE`](NOTICE), [`LICENSE-MIT`](LICENSE-MIT), and [`LICENSE-APACHE`](LICENSE-APACHE) for attribution and license terms.
 
-## Backgrounds, Live Wallpapers & Themes
+## Screenshots
 
-Everything lives under **Settings → Aether → Theme & Background**:
+*Captured in offline mock mode (`PHOENIX_MOCK=1`, `1440×900`) — no personal accounts or messages shown.*
 
-- **Custom backgrounds:** pick any local `.png`, `.jpg`, `.webp`, or `.gif` image from your PC and use it behind the whole client, with a quick reset if you want to go back.
-- **Live GPU wallpapers:** 6 animated effects drawn on the GPU at 60 FPS (`Dusk Glow`, `Snowfall`, `Rain`, `Fireflies`, `Starfall`, and `Butterflies`). You can run them on their own or layer them over your own background image, and they pause when the window is unfocused in Game Mode so they don't eat FPS while gaming.
-- **UI animations:** configurable motion style (`Springy`, `Calm`, `Off`) and speed (`Relaxed`, `Normal`, `Snappy`) for spring-based transitions across panels, menus, and navigation.
-- **Adaptive colors:** Aether can pull the dominant colors from whatever background image you picked and tint the UI and accents to match it.
-- **Glass panels & opacity:** turn on semi-transparent panels so your wallpaper actually shows through, with separate sliders for the background opacity (10% to 100%) and panel opacity (20% to 95%).
-- **Themes & Zen Mode:** 6 theme presets (`Aether Sky`, `Aether Purple`, `Midnight Violet`, `Dusk Plum`, `Adaptive Photo`, `Classic`), custom accent color picker, and Zen Mode (`Ctrl+Shift+Z`) when you want a cleaner view.
+| Main view (wallpaper + `Starfall` + glass panels) | Settings → Aether (themes & live wallpapers) |
+| --- | --- |
+| ![Main view with wallpaper and glass panels](docs/screenshots/aether/main-wallpaper-dark.png) | ![Aether theme and live wallpaper settings](docs/screenshots/aether/settings-themes.png) |
 
-No wallpapers or artwork are bundled in the repo or releases; just pick any image from your own drive.
+| Voice channel (`Lounge`) | Light theme |
+| --- | --- |
+| ![Voice channel view](docs/screenshots/aether/voice-channel.png) | ![Light theme view](docs/screenshots/aether/theme-light.png) |
 
-## Windows Fixes & UI Tweaks
+## Download (`v0.1.4` — Windows only)
 
-- **Screen-share audio on Windows:** fixed screen sharing having no sound, so streaming games and apps actually sends audio cleanly even if you switch playback devices.
-- **DM & group calls:** fixed joining private and group calls (previously voice calls only worked properly in servers), and got video and screen sharing working in private calls too.
-- **Smoother streams & video:** watching streams and cameras stays smooth on Windows without lagging when the mouse sits still, picks higher stream quality, and shares your screen at native resolution.
-- **UI tweaked to my taste:** parts of the interface are slightly adjusted toward my own preferences, with cleaner panels, spacing, and visual touches for everyday use.
-- **Small quality-of-life fixes:** fixed jumping to messages from search results (including `from:` filters, threads, and detached windows) and fixed Fake Deafen properly muting your mic without accidentally triggering around Settings.
+Prebuilt binaries for `v0.1.4` are currently **Windows x86_64 only** (Linux and macOS binaries are not attached to this release; build from source below if you are on Linux or macOS).
+
+- **Release page:** [Aether `v0.1.4`](https://github.com/Naohie/aether/releases/tag/v0.1.4)
+- **Standalone executable:** [`aether-0.1.4-windows-x86_64.exe`](https://github.com/Naohie/aether/releases/download/v0.1.4/aether-0.1.4-windows-x86_64.exe)
+- **Portable archive (`.zip`):** [`aether-0.1.4-windows-x86_64.zip`](https://github.com/Naohie/aether/releases/download/v0.1.4/aether-0.1.4-windows-x86_64.zip)
+- **Checksums:** [`SHA256SUMS.txt`](https://github.com/Naohie/aether/releases/download/v0.1.4/SHA256SUMS.txt) (`sha256sum -c SHA256SUMS.txt`)
+
+## What Aether Adds Over Upstream
+
+Compared with upstream `RoxasYTB/project-phoenix`, Aether focuses on Windows daily-driving and built-in customization without external plugin loaders:
+
+- **Live GPU wallpapers & custom backgrounds:** any local `.png`, `.jpg`, `.webp`, or `.gif` image plus 6 procedural GPU-rendered effects (`Dusk Glow`, `Snowfall`, `Rain`, `Fireflies`, `Starfall`, `Butterflies`) that pause when unfocused in Game Mode.
+- **Themes, glass panels & Zen Mode:** 6 theme presets (`Aether Sky`, `Aether Purple`, `Midnight Violet`, `Dusk Plum`, `Adaptive Photo`, `Classic`), dominant color extraction from your wallpaper, custom accent picker, translucent glass panels with independent background/panel opacity sliders, spring UI animations, and Zen Mode (`Ctrl+Shift+Z`).
+- **DM & group calls + screen share:** fixed joining private and group calls and enabled Go Live screen sharing inside private calls (no longer restricted to servers).
+- **Windows screen-share audio & stream polish:** fixed screen-share audio capture on Windows (including playback device switches), smoother stream playback when idle, adaptive 1440p/60fps heuristics, and fractional-DPI jitter fix (`1.25×` / `1.5×`).
+- **RU / EN interface & RU↔EN layout fixer:** full English and Russian translations under **Settings → Aether**, plus a built-in keyboard layout converter (`Ctrl+Shift+L`).
 
 ## Other Built-in Tweaks (`Settings → Aether`)
 
-The settings menu has both **English** and **Russian** translations:
-
 - **Performance & Games:** Game Mode / TS3 mode (~30 ms voice latency target, higher audio thread priority, pauses animations when unfocused) and an Anti-Telemetry toggle.
 - **Voice & Streams:** unlocked stream quality presets, 400% per-user volume boost, live call equalizer, speaking indicator, call duration timer, Fake Deafen button, and a voice join/leave log.
-- **Chat & Tools:** custom emoji/sticker fallback, automatic splitting for messages over 2000 characters, RU↔EN keyboard layout fixer (`Ctrl+Shift+L`), inline message translator, double-click to edit/reply, URL tracking parameter cleanup, and one-click media downloads into `Downloads/Aether`.
+- **Chat & Tools:** custom emoji/sticker fallback, automatic splitting for messages over 2000 characters, inline message translator, double-click to edit/reply, URL tracking parameter cleanup, and one-click media downloads into `Downloads/Aether`.
 - **Privacy & Profiles:** local deleted/edited message log, friend change notifications, silent typing, invisible read, showing hidden channels, local user tags, local name/avatar history, quick copy, and account creation dates.
 - **Custom Sounds:** drop in your own `.wav`, `.mp3`, or `.ogg` files for incoming calls and voice join/leave sounds.
 
+No wallpapers or artwork are bundled in the repo or releases; pick any image from your own drive.
+
 ## Requirements
 
-- **Windows 10/11 (x86_64)** (Linux and macOS inherit upstream build support).
+- **Prebuilt releases (`v0.1.4`):** **Windows 10/11 (x86_64) only.** Linux and macOS are currently source-build only.
 - **Optional (recommended for voice, video, and screen sharing):** [`ffmpeg`](https://ffmpeg.org/) installed on `PATH` or placed as `ffmpeg.exe` right next to `aether.exe`.
 
 ## Building from Source

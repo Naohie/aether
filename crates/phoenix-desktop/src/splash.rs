@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 use gpui::{
@@ -95,12 +95,41 @@ pub fn client_file(inner: &str) -> Option<Vec<u8>> {
     install_roots().into_iter().map(|r| r.join("app.asar")).filter(|p| p.is_file()).find_map(|p| asar_read(&p, inner))
 }
 
-static SPINNER: OnceLock<Option<Arc<gpui::Image>>> = OnceLock::new();
+enum SpinnerState {
+    Unloaded,
+    Loaded(Option<Arc<gpui::Image>>),
+    Released,
+}
+
+static SPINNER: std::sync::Mutex<SpinnerState> = std::sync::Mutex::new(SpinnerState::Unloaded);
 
 pub fn spinner() -> Option<Arc<gpui::Image>> {
-    SPINNER
-        .get_or_init(|| client_file(SPINNER_ASSET).map(|b| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Webp, b))))
-        .clone()
+    {
+        let g = SPINNER.lock().unwrap_or_else(|e| e.into_inner());
+        match &*g {
+            SpinnerState::Loaded(img) => return img.clone(),
+            SpinnerState::Released => return None,
+            SpinnerState::Unloaded => {}
+        }
+    }
+    let loaded = client_file(SPINNER_ASSET).map(|b| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Webp, b)));
+    let mut g = SPINNER.lock().unwrap_or_else(|e| e.into_inner());
+    match &*g {
+        SpinnerState::Loaded(img) => img.clone(),
+        SpinnerState::Released => None,
+        SpinnerState::Unloaded => {
+            *g = SpinnerState::Loaded(loaded.clone());
+            loaded
+        }
+    }
+}
+
+pub fn release_spinner() -> Option<Arc<gpui::Image>> {
+    let mut g = SPINNER.lock().unwrap_or_else(|e| e.into_inner());
+    match std::mem::replace(&mut *g, SpinnerState::Released) {
+        SpinnerState::Loaded(img) => img,
+        SpinnerState::Unloaded | SpinnerState::Released => None,
+    }
 }
 
 pub fn preload() {
@@ -238,5 +267,12 @@ mod tests {
     fn status_texts_match_the_client_splash() {
         assert_eq!(Status::CheckingForUpdates.text(), "Checking for updates…");
         assert_eq!(Status::Starting.text(), "Starting…");
+    }
+
+    #[test]
+    fn release_spinner_prevents_reload() {
+        let _ = release_spinner();
+        assert!(spinner().is_none());
+        assert!(release_spinner().is_none());
     }
 }

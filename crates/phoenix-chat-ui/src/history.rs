@@ -15,7 +15,7 @@ use phoenix_text::{
     richtext::{self, RenderedMessage},
 };
 
-const PRELOAD_CAP: usize = 24;
+const PRELOAD_CAP: usize = 8;
 
 thread_local! {
     static PRELOADED: RefCell<VecDeque<Id>> = const { RefCell::new(VecDeque::new()) };

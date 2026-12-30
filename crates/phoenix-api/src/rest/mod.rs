@@ -334,7 +334,7 @@ struct Inner {
     cookies: Arc<cookies::CookieJar>,
     host: (String, String, bool),
     referer: parking_lot::RwLock<String>,
-    experiments: tokio::sync::OnceCell<Value>,
+    experiments: tokio::sync::OnceCell<experiments::CachedExperiments>,
     pacer: ratelimit::SendPacer,
     ack_token: parking_lot::Mutex<Option<String>>,
     send_queue: tokio::sync::Mutex<()>,
@@ -1055,13 +1055,7 @@ impl RestClient {
         if let Some(fp) = self.fingerprint() {
             return Some(fp);
         }
-        #[derive(Deserialize)]
-        struct E {
-            #[serde(default)]
-            fingerprint: Option<String>,
-        }
-        let e: E = serde_json::from_value(self.fetch_experiments().await.ok()?).ok()?;
-        self.set_fingerprint(e.fingerprint);
+        self.set_fingerprint(self.fetch_experiments().await.ok()?.fingerprint);
         self.fingerprint()
     }
 }

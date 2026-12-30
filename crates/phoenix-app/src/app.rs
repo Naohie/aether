@@ -271,6 +271,15 @@ impl PhoenixApp {
         let first = self.guilds.first().map(|g| g.id);
         self.select_guild(first, cx);
         ui::settings::on_ready(self, cx);
+        self.users.shrink_to_fit();
+        self.guilds.shrink_to_fit();
+        self.channels.shrink_to_fit();
+        self.guild_channels.shrink_to_fit();
+        self.dms.shrink_to_fit();
+        self.roles.shrink_to_fit();
+        self.members.shrink_to_fit();
+        self.presences.shrink_to_fit();
+        crate::memory::release_soon();
         let experiments = self.backend.user_experiments();
         cx.spawn(async move |_, _| {
             if let Ok(list) = experiments.await {

@@ -15,7 +15,7 @@ use std::{
 use parking_lot::Mutex;
 use phoenix_api::{GatewayEvent, models as api};
 
-const MEM_CAP: usize = 64;
+const MEM_CAP: usize = 10;
 const PAGE: usize = 50;
 const DISK_CAP: usize = 400;
 
@@ -111,10 +111,51 @@ pub fn put(channel: u64, msgs: &[api::Message]) {
     put_with(channel, msgs, true);
 }
 
+fn writer_tx() -> Option<&'static std::sync::mpsc::Sender<(u64, Vec<u8>)>> {
+    use std::sync::{OnceLock, mpsc};
+    use std::time::Duration;
+    static TX: OnceLock<Option<mpsc::Sender<(u64, Vec<u8>)>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(u64, Vec<u8>)>();
+        std::thread::Builder::new()
+            .name("phoenix-msgcache".into())
+            .spawn(move || {
+                let mut dirty = false;
+                loop {
+                    let msg = if dirty {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(m) => Some(m),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                phoenix_base::memory::trim_current_thread();
+                                dirty = false;
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(m) => Some(m),
+                            Err(_) => break,
+                        }
+                    };
+                    if let Some((channel, json)) = msg {
+                        write(channel, &json);
+                        dirty = true;
+                    }
+                }
+            })
+            .ok()?;
+        Some(tx)
+    })
+    .as_ref()
+}
+
 pub fn put_with(channel: u64, msgs: &[api::Message], fresh: bool) {
     insert(channel, msgs.iter().cloned().map(Arc::new).collect(), fresh);
     let Ok(json) = serde_json::to_vec(msgs) else { return };
-    let _ = std::thread::Builder::new().name("phoenix-msgcache".into()).spawn(move || write(channel, &json));
+    if let Some(tx) = writer_tx() {
+        let _ = tx.send((channel, json));
+    }
 }
 
 fn write(channel: u64, json: &[u8]) {
