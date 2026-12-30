@@ -404,7 +404,7 @@ impl PhoenixApp {
             ch.unread = false;
             ch.mentions = 0;
         }
-        let guild = ch.guild;
+        let (guild, kind) = (ch.guild, ch.kind);
         if clear_unread {
             self.refresh_guild_mentions(guild);
         }
@@ -421,7 +421,7 @@ impl PhoenixApp {
         crate::notifications::clear(id.0);
         crate::ui::chat::voice_message::on_channel_change(self, cx);
         crate::ui::switcher::visit(self, id);
-        if !guild.is_some_and(ui::join_flow::is_lurking) {
+        if !guild.is_some_and(ui::join_flow::is_lurking) && !matches!(kind, ChannelKind::Voice | ChannelKind::Stage) {
             self.sel.last_channel.insert(guild, id);
             self.nav_channel_selected(guild);
         }
@@ -649,6 +649,36 @@ mod trap_tests {
                 assert_ne!(app.guild_target(Some(g)), Some(text[0]));
                 app.select_guild(Some(g), cx);
                 assert!(app.sel.channel.is_none_or(|c| !app.is_trap_channel(c)));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn opening_a_server_never_lands_on_a_voice_channel(cx: &mut gpui::TestAppContext) {
+        let backend = Arc::new(MockBackend::synchronous());
+        let ready = futures::executor::block_on(backend.login(crate::backend::Credentials::Token("x".into()))).unwrap();
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|w, cx| PhoenixApp::new(backend.clone(), w, cx));
+        window
+            .update(cx, |app, _, cx| {
+                app.apply_ready(ready, cx);
+                let g = app.guilds[0].id;
+                let text = app.guild_channels[&g].iter().copied().find(|c| app.channels[c].kind == ChannelKind::Text).expect("text channel");
+                let voice = app.guild_channels[&g].iter().copied().find(|c| matches!(app.channels[c].kind, ChannelKind::Voice | ChannelKind::Stage)).expect("voice channel");
+
+                app.open_channel_chat(text, cx);
+                assert_eq!(app.sel.last_channel.get(&Some(g)).copied(), Some(text));
+
+                app.open_channel_chat(voice, cx);
+                assert_eq!(app.sel.last_channel.get(&Some(g)).copied(), Some(text));
+
+                app.sel.last_channel.insert(Some(g), voice);
+                let target = app.guild_target(Some(g)).expect("fallback target");
+                assert!(!matches!(app.channels[&target].kind, ChannelKind::Voice | ChannelKind::Stage));
+
+                app.select_guild(Some(g), cx);
+                let selected = app.sel.channel.expect("selected channel");
+                assert!(!matches!(app.channels[&selected].kind, ChannelKind::Voice | ChannelKind::Stage));
             })
             .unwrap();
     }
