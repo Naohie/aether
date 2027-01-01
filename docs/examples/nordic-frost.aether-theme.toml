@@ -1,0 +1,28 @@
+# Aether Custom Theme — Nordic Frost
+# Drop this file into the Aether window or place it inside your Aether themes/ folder.
+
+[meta]
+name = "Nordic Frost"
+author = "Aether"
+description = "Crisp glacier blue accents with calm arctic slate panels and gentle snowfall."
+version = "1.0.0"
+
+[appearance]
+accent = "#38BDF8"
+glass_panels = true
+panel_opacity = 0.72
+wallpaper = ""
+wallpaper_opacity = 0.80
+gpu_effect = "reze_snow"
+
+[palette]
+bg_lowest = "#0B111A"
+bg_lower = "#101826"
+bg_low = "#152033"
+bg_chat = "#182438"
+surface_high = "#21314A"
+surface_higher = "#2B3F5E"
+border = "#3E5A82"
+text_strong = "#F0F7FF"
+text_default = "#D5E4F2"
+text_muted = "#8CA5BF"

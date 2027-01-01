@@ -411,7 +411,8 @@ pub fn fps_label(f: u32) -> SharedString {
 
 fn quality_bar<H: GoLiveHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
     let q = crate::go_live::quality();
-    let (eff_r, eff_f) = stream::resolve(q, crate::go_live::perks(app));
+    let perks = crate::go_live::perks(app);
+    let (eff_r, eff_f) = stream::resolve(q, perks);
     let camera = crate::go_live::camera_source();
     let cur_mbps = stream::custom_bitrate_mbps();
     let pill = |id: SharedString, label: SharedString, active: bool| {
@@ -444,18 +445,32 @@ fn quality_bar<H: GoLiveHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
             .child(text)
     };
     let res_pills = OPTION_RESOLUTIONS.into_iter().filter(|&r| !(camera && r == 0)).map(|r| {
-        pill(SharedString::from(format!("golive-qb-res-{r}")), resolution_label(r), eff_r == r).on_click(cx.listener(move |_, _, _, cx| {
-            let cur = crate::go_live::quality();
-            crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: r, fps: eff_f, ..cur });
-            cx.notify();
-        }))
+        let ok = stream::allowed(perks, r, eff_f, false);
+        pill(SharedString::from(format!("golive-qb-res-{r}")), resolution_label(r), eff_r == r)
+            .when(!ok, |d| d.opacity(0.5))
+            .on_click(cx.listener(move |a, _, _, cx| {
+                if ok {
+                    let cur = crate::go_live::quality();
+                    crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: r, fps: eff_f, ..cur });
+                } else {
+                    a.open_go_live_upsell(cx);
+                }
+                cx.notify();
+            }))
     });
     let fps_pills = stream::FRAME_RATES.into_iter().map(|f| {
-        pill(SharedString::from(format!("golive-qb-fps-{f}")), SharedString::from(format!("{f}")), eff_f == f).on_click(cx.listener(move |_, _, _, cx| {
-            let cur = crate::go_live::quality();
-            crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: eff_r, fps: f, ..cur });
-            cx.notify();
-        }))
+        let ok = stream::allowed(perks, eff_r, f, false);
+        pill(SharedString::from(format!("golive-qb-fps-{f}")), SharedString::from(format!("{f}")), eff_f == f)
+            .when(!ok, |d| d.opacity(0.5))
+            .on_click(cx.listener(move |a, _, _, cx| {
+                if ok {
+                    let cur = crate::go_live::quality();
+                    crate::go_live::set_quality(Quality { preset: Preset::Custom, resolution: eff_r, fps: f, ..cur });
+                } else {
+                    a.open_go_live_upsell(cx);
+                }
+                cx.notify();
+            }))
     });
     let bitrate_pills = [(0u32, "Auto"), (4, "4M"), (6, "6M"), (8, "8M"), (12, "12M")].into_iter().map(|(mbps, label)| {
         pill(SharedString::from(format!("golive-qb-br-{mbps}")), SharedString::from(label), cur_mbps == mbps).on_click(cx.listener(move |_, _, _, cx| {

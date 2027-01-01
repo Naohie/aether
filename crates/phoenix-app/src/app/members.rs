@@ -13,6 +13,12 @@ impl PhoenixApp {
     }
 
     pub(crate) fn join_voice_with_sound(&mut self, ch: Option<Id>, play_sound: bool, cx: &mut Context<Self>) {
+        if let Some(id) = ch
+            && self.is_hidden_channel(id)
+        {
+            self.open_channel_chat(id, cx);
+            return;
+        }
         self.vc.pending_entrance_sound = ch.filter(|ch| play_sound && Some(*ch) != self.vc.voice_channel);
         crate::voice::soundboard::stop_all();
         if ch.is_some() {
@@ -21,6 +27,95 @@ impl PhoenixApp {
         self.backend.join_voice(ch).detach_ok_chat();
         crate::voice::on_join_clicked(self, ch);
         cx.notify();
+    }
+
+    pub fn start_dm_call(&mut self, ch: Id, cx: &mut Context<Self>) {
+        if self.is_hidden_channel(ch) {
+            self.open_channel_chat(ch, cx);
+            return;
+        }
+        if self.parity.incoming_call == Some(ch) {
+            crate::ui::incoming_call::answer(self, cx);
+            return;
+        }
+        let already_in_ch = self.vc.voice_channel == Some(ch);
+        let others_in_call = self
+            .parity
+            .call_users
+            .get(&ch)
+            .is_some_and(|u| u.iter().any(|id| *id != self.me.id));
+        let should_ring = !others_in_call || already_in_ch;
+        self.vc.pending_entrance_sound = (!already_in_ch).then_some(ch);
+        crate::voice::soundboard::stop_all();
+        crate::ui::voice_effects::prewarm();
+        let join_fut = self.backend.join_voice(Some(ch));
+        if !already_in_ch {
+            crate::voice::on_join_clicked(self, Some(ch));
+        }
+        crate::ui::call_view::show(ch);
+        cx.notify();
+        if !should_ring {
+            join_fut.detach_ok_chat();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = join_fut.await {
+                tracing::warn!(%err, channel = ch.0, "dm call join failed before ringing");
+                return;
+            }
+            if !already_in_ch {
+                for _ in 0..15 {
+                    let state = this.update(cx, |app, _| {
+                        if app.voice.status == crate::voice::VoiceStatus::Idle
+                            || app.vc.voice_channel.is_some_and(|v| v != ch)
+                        {
+                            -1
+                        } else if app.vc.voice_channel == Some(ch) {
+                            1
+                        } else {
+                            0
+                        }
+                    });
+                    match state {
+                        Ok(1) => break,
+                        Ok(-1) | Err(_) => return,
+                        Ok(_) => cx.background_executor().timer(Duration::from_millis(100)).await,
+                    }
+                }
+            }
+            for delay in [150u64, 450, 900] {
+                if delay > 0 {
+                    cx.background_executor().timer(Duration::from_millis(delay)).await;
+                }
+                let next = this.update(cx, |app, _| {
+                    if app.voice.status == crate::voice::VoiceStatus::Idle
+                        || app.vc.voice_channel.is_some_and(|v| v != ch)
+                    {
+                        return None;
+                    }
+                    if !already_in_ch
+                        && app
+                            .parity
+                            .call_users
+                            .get(&ch)
+                            .is_some_and(|u| u.iter().any(|id| *id != app.me.id))
+                    {
+                        return None;
+                    }
+                    Some(app.backend.ring_call(ch, None))
+                });
+                let Some(ring_fut) = next.ok().flatten() else {
+                    return;
+                };
+                match ring_fut.await {
+                    Ok(()) => break,
+                    Err(err) => {
+                        tracing::warn!(%err, channel = ch.0, "dm call ring failed; retrying");
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn entrance_sound_for(&self, channel: Id) -> Option<phoenix_api::rest::settings::JoinSound> {

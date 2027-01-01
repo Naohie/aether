@@ -215,6 +215,8 @@ pub struct BoborPrefs {
     pub quick_media_download: bool,
     pub zen_mode: bool,
     pub custom_stream_bitrate_mbps: u32,
+    pub active_custom_theme: Option<String>,
+    pub custom_palette: crate::types::custom_themes::CustomPaletteConfig,
     pub custom_sounds: std::collections::BTreeMap<String, String>,
     pub user_tags: std::collections::BTreeMap<String, (String, u32)>,
 }
@@ -229,14 +231,14 @@ impl Default for BoborPrefs {
             panel_opacity: 0.58,
             adaptive_wallpaper_theme: true,
             custom_accent: None,
-            unlock_stream_quality: true,
+            unlock_stream_quality: false,
             message_logger: true,
             friend_notifier: true,
             silent_typing: false,
             invisible_read: false,
             double_click_action: true,
             call_timer: true,
-            show_hidden_channels: true,
+            show_hidden_channels: false,
             translator: true,
             translate_lang: "ru".into(),
             voice_boost_400: true,
@@ -246,8 +248,8 @@ impl Default for BoborPrefs {
             account_dates: true,
             game_mode_ts3: true,
             anti_telemetry: true,
-            fake_nitro: true,
-            long_message_split: true,
+            fake_nitro: false,
+            long_message_split: false,
             layout_converter: true,
             user_tags_enabled: true,
             name_history_enabled: true,
@@ -257,6 +259,8 @@ impl Default for BoborPrefs {
             quick_media_download: true,
             zen_mode: false,
             custom_stream_bitrate_mbps: 0,
+            active_custom_theme: None,
+            custom_palette: crate::types::custom_themes::CustomPaletteConfig::default(),
             custom_sounds: std::collections::BTreeMap::new(),
             user_tags: std::collections::BTreeMap::new(),
         }
@@ -347,6 +351,16 @@ impl BoborPrefs {
                 .and_then(Value::as_u64)
                 .map(|n| n as u32)
                 .unwrap_or(d.custom_stream_bitrate_mbps),
+            active_custom_theme: v
+                .get("active_custom_theme")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            custom_palette: v
+                .get("custom_palette")
+                .map(crate::types::custom_themes::CustomPaletteConfig::from_json)
+                .unwrap_or(d.custom_palette),
             custom_sounds,
             user_tags,
         }
@@ -389,6 +403,8 @@ impl BoborPrefs {
             "quick_media_download": self.quick_media_download,
             "zen_mode": self.zen_mode,
             "custom_stream_bitrate_mbps": self.custom_stream_bitrate_mbps,
+            "active_custom_theme": self.active_custom_theme,
+            "custom_palette": self.custom_palette.to_json(),
             "custom_sounds": self.custom_sounds,
             "user_tags": self.user_tags,
         })
@@ -624,14 +640,14 @@ mod mcp_tests {
         assert!((def.bobor.panel_opacity - 0.58).abs() < 1e-6);
         assert!(def.bobor.adaptive_wallpaper_theme);
         assert_eq!(def.bobor.custom_accent, None);
-        assert!(def.bobor.unlock_stream_quality);
+        assert!(!def.bobor.unlock_stream_quality);
         assert!(def.bobor.message_logger);
         assert!(def.bobor.friend_notifier);
         assert!(!def.bobor.silent_typing);
         assert!(!def.bobor.invisible_read);
         assert!(def.bobor.double_click_action);
         assert!(def.bobor.call_timer);
-        assert!(def.bobor.show_hidden_channels);
+        assert!(!def.bobor.show_hidden_channels);
         assert!(def.bobor.translator);
         assert_eq!(def.bobor.translate_lang, "ru");
         assert!(def.bobor.voice_boost_400);
@@ -641,8 +657,8 @@ mod mcp_tests {
         assert!(def.bobor.account_dates);
         assert!(def.bobor.game_mode_ts3);
         assert!(def.bobor.anti_telemetry);
-        assert!(def.bobor.fake_nitro);
-        assert!(def.bobor.long_message_split);
+        assert!(!def.bobor.fake_nitro);
+        assert!(!def.bobor.long_message_split);
         assert!(def.bobor.layout_converter);
         assert!(def.bobor.user_tags_enabled);
         assert!(def.bobor.name_history_enabled);
@@ -652,6 +668,8 @@ mod mcp_tests {
         assert!(def.bobor.quick_media_download);
         assert!(!def.bobor.zen_mode);
         assert_eq!(def.bobor.custom_stream_bitrate_mbps, 0);
+        assert_eq!(def.bobor.active_custom_theme, None);
+        assert!(def.bobor.custom_palette.is_empty());
         assert!(def.bobor.custom_sounds.is_empty());
         assert!(def.bobor.user_tags.is_empty());
 
@@ -674,14 +692,14 @@ mod mcp_tests {
                 panel_opacity: 0.72,
                 adaptive_wallpaper_theme: false,
                 custom_accent: Some(0xC084FC),
-                unlock_stream_quality: false,
+                unlock_stream_quality: true,
                 message_logger: false,
                 friend_notifier: false,
                 silent_typing: true,
                 invisible_read: true,
                 double_click_action: false,
                 call_timer: false,
-                show_hidden_channels: false,
+                show_hidden_channels: true,
                 translator: false,
                 translate_lang: "en".into(),
                 voice_boost_400: false,
@@ -691,8 +709,8 @@ mod mcp_tests {
                 account_dates: false,
                 game_mode_ts3: false,
                 anti_telemetry: false,
-                fake_nitro: false,
-                long_message_split: false,
+                fake_nitro: true,
+                long_message_split: true,
                 layout_converter: false,
                 user_tags_enabled: false,
                 name_history_enabled: false,
@@ -702,6 +720,12 @@ mod mcp_tests {
                 quick_media_download: false,
                 zen_mode: true,
                 custom_stream_bitrate_mbps: 12,
+                active_custom_theme: Some("midnight-sakura.aether-theme.toml".to_owned()),
+                custom_palette: crate::types::custom_themes::CustomPaletteConfig {
+                    bg_chat: Some(0x1E142E),
+                    border: Some(0x54387D),
+                    ..Default::default()
+                },
                 custom_sounds,
                 user_tags,
             },

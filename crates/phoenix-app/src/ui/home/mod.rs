@@ -237,6 +237,31 @@ impl PhoenixApp {
         });
     }
 
+    pub fn open_dm_and_call(&mut self, user: Id, cx: &mut Context<Self>) {
+        if let Some(existing) = self
+            .dms
+            .iter()
+            .copied()
+            .find(|d| self.channels.get(d).is_some_and(|c| c.voice_users.first() == Some(&user) && self.nav.extras.get(d).is_none_or(|e| e.recipients <= 1)))
+        {
+            self.select_channel(existing, cx);
+            self.start_dm_call(existing, cx);
+            return;
+        }
+        self.nav_request(NavRequest::OpenDm(user), cx, |this, res, cx| {
+            if let Ok(NavReply::Channel(ch)) = res {
+                let id = ch.id;
+                this.channels.entry(id).or_insert(ch);
+                if !this.dms.contains(&id) {
+                    this.place_dm(id);
+                }
+                this.rebuild_sidebar();
+                this.select_channel(id, cx);
+                this.start_dm_call(id, cx);
+            }
+        });
+    }
+
     pub fn place_dm(&mut self, id: Id) {
         let backend = &self.backend;
         phoenix_home_ui::nav::place_dm(&mut self.dms, id, |d| backend.channel_last_message(d).unwrap_or(d).0);

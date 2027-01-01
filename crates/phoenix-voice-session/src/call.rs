@@ -651,7 +651,7 @@ fn screen_failed(st: &State, failure: super::MediaFailure) {
 const CAMERA_FIRST_FRAME: std::time::Duration = std::time::Duration::from_secs(8);
 
 fn effective_mute(muted: bool, deaf: bool) -> bool {
-    muted || deaf
+    muted || deaf || phoenix_voice::audio::fake_deafen()
 }
 
 fn wire_deaf(deaf: bool) -> bool {
@@ -2585,5 +2585,27 @@ mod voice_state_tests {
         assert!(own_session("abc", "abc"));
         assert!(!own_session("abc", "def"));
         assert!(own_session("", "def") && own_session("abc", ""));
+    }
+
+    #[test]
+    fn fake_deafen_auto_mutes_mic_while_keeping_audio_audible() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                phoenix_voice::audio::set_fake_deafen(false);
+            }
+        }
+        let _guard = Reset;
+
+        phoenix_voice::audio::set_fake_deafen(false);
+        assert!(!effective_mute(false, false));
+        assert!(!wire_deaf(false));
+        assert!(!local_deaf(false));
+
+        phoenix_voice::audio::set_fake_deafen(true);
+        assert!(effective_mute(false, false), "fake_deafen must auto-mute mic");
+        assert!(wire_deaf(false), "fake_deafen must report self_deaf=true on wire");
+        assert!(!local_deaf(false), "fake_deafen must keep local audio audible");
+        assert!(!local_deaf(true), "fake_deafen keeps local audio audible");
     }
 }

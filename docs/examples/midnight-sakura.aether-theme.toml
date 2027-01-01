@@ -1,0 +1,29 @@
+# Aether Custom Theme — Midnight Sakura
+# Drop this file into the Aether window or place it inside your Aether themes/ folder.
+# Data-only format (no scripts or executable code).
+
+[meta]
+name = "Midnight Sakura"
+author = "Aether"
+description = "Soft sakura pink accents over deep violet glass surfaces with starfall particles."
+version = "1.0.0"
+
+[appearance]
+accent = "#F472B6"
+glass_panels = true
+panel_opacity = 0.62
+wallpaper = ""
+wallpaper_opacity = 0.85
+gpu_effect = "starfall"
+
+[palette]
+bg_lowest = "#0D0814"
+bg_lower = "#140D1E"
+bg_low = "#1A1128"
+bg_chat = "#1E142E"
+surface_high = "#291C3E"
+surface_higher = "#362552"
+border = "#54387D"
+text_strong = "#FFF5FA"
+text_default = "#EBDCE6"
+text_muted = "#A78EA1"

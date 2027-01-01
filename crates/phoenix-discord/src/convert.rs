@@ -783,8 +783,19 @@ fn channel(c: &api::Channel, position: i32, rc: &ReadCtx, voice_users: Vec<Id>) 
     })
 }
 
+static SHOW_HIDDEN_CHANNELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_show_hidden_channels(on: bool) -> bool {
+    SHOW_HIDDEN_CHANNELS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+pub fn show_hidden_channels() -> bool {
+    SHOW_HIDDEN_CHANNELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn guild_channels(cache: &Cache, guild: api::Snowflake, rc: &ReadCtx) -> Vec<phoenix_model::Channel> {
     let perms_known = cache.current_user().is_some_and(|me| cache.member(guild, me.id).is_some());
+    let include_hidden = show_hidden_channels();
     let listed: Vec<_> = cache
         .guild_channels(guild)
         .into_iter()
@@ -794,7 +805,7 @@ pub fn guild_channels(cache: &Cache, guild: api::Snowflake, rc: &ReadCtx) -> Vec
     let perms = |c: &api::Channel| if perms_known { cache.permissions_in(c.id) } else { api::Permissions::all() };
     let all: Vec<_> = listed
         .iter()
-        .filter(|c| c.kind != api::ChannelType::GuildCategory && perms(c).contains(api::Permissions::VIEW_CHANNEL))
+        .filter(|c| c.kind != api::ChannelType::GuildCategory && (include_hidden || perms(c).contains(api::Permissions::VIEW_CHANNEL)))
         .cloned()
         .collect();
     let key = |c: &api::Channel| (c.kind.is_voice(), c.position.unwrap_or(0), c.id.0);
@@ -832,7 +843,14 @@ pub fn guild_channels(cache: &Cache, guild: api::Snowflake, rc: &ReadCtx) -> Vec
     ordered
         .into_iter()
         .enumerate()
-        .filter_map(|(i, c)| channel(c, i as i32, rc, voice.remove(&c.id.0).unwrap_or_default()))
+        .filter_map(|(i, c)| {
+            let mut ch = channel(c, i as i32, rc, voice.remove(&c.id.0).unwrap_or_default())?;
+            if perms_known && c.kind != api::ChannelType::GuildCategory && !perms(c).contains(api::Permissions::VIEW_CHANNEL) {
+                ch.unread = false;
+                ch.mentions = 0;
+            }
+            Some(ch)
+        })
         .collect()
 }
 

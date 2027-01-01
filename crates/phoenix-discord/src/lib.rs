@@ -265,6 +265,13 @@ fn clean_token(t: &str) -> String {
     t.trim().trim_matches('"').trim().to_owned()
 }
 
+fn ring_call_body(recipients: Option<&[Id]>) -> serde_json::Value {
+    match recipients {
+        Some(ids) => serde_json::json!({ "recipients": ids.iter().map(|i| i.0.to_string()).collect::<Vec<_>>() }),
+        None => serde_json::json!({ "recipients": serde_json::Value::Null }),
+    }
+}
+
 async fn store_op<T: Send + 'static>(
     store: &Arc<dyn TokenStore>,
     f: impl FnOnce(&dyn TokenStore) -> Result<T, String> + Send + 'static,
@@ -1162,6 +1169,86 @@ impl Backend for DiscordBackend {
         s.cache.roles_permissions_in(sf(channel), &roles).is_none_or(|p| p.contains(phoenix_api::models::Permissions::VIEW_CHANNEL))
     }
 
+    fn can_view_channel(&self, channel: Id) -> bool {
+        let Ok(s) = self.inner.session() else { return true };
+        let Some(c) = s.cache.channel(sf(channel)) else { return true };
+        let Some(gid) = c.guild_id else { return true };
+        let perms_known = s.cache.current_user().is_some_and(|me| s.cache.member(gid, me.id).is_some());
+        if !perms_known {
+            return true;
+        }
+        s.cache.permissions_in(sf(channel)).contains(phoenix_api::models::Permissions::VIEW_CHANNEL)
+    }
+
+    fn channel_access_info(&self, channel: Id) -> Option<phoenix_backend::types::home::ChannelAccessInfo> {
+        let s = self.inner.session().ok()?;
+        let c = s.cache.channel(sf(channel))?;
+        let gid = c.guild_id?;
+        let guild = s.cache.guild(gid)?;
+        let view = phoenix_api::models::Permissions::VIEW_CHANNEL;
+        let perms_known = s.cache.current_user().is_some_and(|me| s.cache.member(gid, me.id).is_some());
+        let my_perms = if perms_known { s.cache.permissions_in(sf(channel)) } else { phoenix_api::models::Permissions::all() };
+        let everyone_can_view = s.cache.roles_permissions_in(sf(channel), &[]).is_some_and(|p| p.contains(view));
+        let mut allowed_roles = Vec::new();
+        let mut denied_roles = Vec::new();
+        let mut allowed_members = Vec::new();
+        for ow in &c.permission_overwrites {
+            match ow.kind {
+                api::OverwriteType::Role => {
+                    if ow.id == gid {
+                        continue;
+                    }
+                    if let Some(role) = guild.roles.iter().find(|r| r.id == ow.id) {
+                        let color = (role.color != 0).then_some(role.color);
+                        if ow.allow.contains(view) {
+                            allowed_roles.push((Id(role.id.0), role.name.clone().into(), color));
+                        } else if ow.deny.contains(view) {
+                            denied_roles.push((Id(role.id.0), role.name.clone().into(), color));
+                        }
+                    }
+                }
+                api::OverwriteType::Member => {
+                    if ow.allow.contains(view) {
+                        allowed_members.push(Id(ow.id.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(phoenix_backend::types::home::ChannelAccessInfo {
+            can_view: my_perms.contains(view),
+            everyone_can_view,
+            permissions_bits: my_perms.bits(),
+            allowed_roles,
+            denied_roles,
+            allowed_members,
+            slowmode: c.rate_limit_per_user.unwrap_or(0),
+            nsfw: c.nsfw,
+        })
+    }
+
+    fn set_show_hidden_channels(&self, on: bool) {
+        if !convert::set_show_hidden_channels(on) {
+            return;
+        }
+        let Ok(s) = self.inner.session() else { return };
+        let events: Vec<_> = {
+            let adapter = s.adapter.lock();
+            let rc = adapter.prefs.ctx();
+            s.cache
+                .guilds()
+                .into_iter()
+                .map(|g| {
+                    let channels = convert::guild_channels(&s.cache, g.id, &rc);
+                    AppEvent::GuildChannels { guild: Id(g.id.0), channels }
+                })
+                .collect()
+        };
+        for ev in events {
+            self.inner.emit(ev);
+        }
+    }
+
     fn member_permissions(&self, channel: Id, user: Id) -> Option<u64> {
         let s = self.inner.session().ok()?;
         s.cache.member_permissions_in(sf(channel), sf(user)).map(|p| p.bits())
@@ -1318,6 +1405,9 @@ impl Backend for DiscordBackend {
     }
 
     fn select_channel(&self, channel: Id) -> BoxFuture<()> {
+        if !self.can_view_channel(channel) {
+            return Box::pin(async { Ok(()) });
+        }
         self.with_session(move |inner, s| async move {
             let ch = sf(channel);
             *s.selected_channel.lock() = Some(ch);
@@ -1356,6 +1446,9 @@ impl Backend for DiscordBackend {
     }
 
     fn mark_channel_read(&self, channel: Id) -> BoxFuture<()> {
+        if !self.can_view_channel(channel) {
+            return Box::pin(async { Ok(()) });
+        }
         self.with_session(move |inner, s| async move {
             let ch = sf(channel);
             if let Some(last) = s.cache.channel(ch).and_then(|c| c.last_message_id) {
@@ -1376,14 +1469,23 @@ impl Backend for DiscordBackend {
     }
 
     fn load_messages(&self, channel: Id, before: Option<Id>, limit: u32) -> BoxFuture<Vec<Message>> {
+        if !self.can_view_channel(channel) {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
         self.load_messages_impl(channel, before, limit)
     }
 
     fn load_messages_at(&self, channel: Id, at: phoenix_backend::backend::HistoryAt, limit: u32) -> BoxFuture<Vec<Message>> {
+        if !self.can_view_channel(channel) {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
         self.load_messages_at_impl(channel, at, limit)
     }
 
     fn prefetch_messages(&self, channel: Id) {
+        if !self.can_view_channel(channel) {
+            return;
+        }
         self.prefetch_impl(channel)
     }
 
@@ -1644,6 +1746,14 @@ impl Backend for DiscordBackend {
             Ok(())
         })
     }
+    fn ring_call(&self, channel: Id, recipients: Option<Vec<Id>>) -> BoxFuture<()> {
+        self.with_session(move |_, s| async move {
+            let path = format!("/channels/{}/call/ring", channel.0);
+            let body = ring_call_body(recipients.as_deref());
+            s.rest.request_json(reqwest::Method::POST, &path, Some(body)).await.map_err(api_err)?;
+            Ok(())
+        })
+    }
     fn send_sticker(&self, channel: Id, sticker: Id) -> BoxFuture<()> {
         self.with_session(move |_, s| expressions::send_sticker(s, channel, sticker))
     }
@@ -1734,6 +1844,11 @@ impl Backend for DiscordBackend {
     }
 
     fn join_voice(&self, channel: Option<Id>) -> BoxFuture<()> {
+        if let Some(cid) = channel
+            && !self.can_view_channel(cid)
+        {
+            return Box::pin(async { Ok(()) });
+        }
         self.with_session(move |inner, s| async move {
             if let Some(cid) = channel
                 && s.cache.channel(sf(cid)).is_some_and(|c| c.guild_id.is_none())
@@ -2162,5 +2277,14 @@ mod ack_tests {
         assert_eq!(super::ack_target_message(Some(60), scheduled), Some(super::api::Snowflake(60)));
         assert_eq!(super::ack_target_message(Some(49), scheduled), None);
         assert_eq!(super::ack_target_message(None, scheduled), Some(scheduled));
+    }
+
+    #[test]
+    fn ring_call_body_formats_null_and_recipients() {
+        assert_eq!(super::ring_call_body(None), serde_json::json!({ "recipients": null }));
+        assert_eq!(
+            super::ring_call_body(Some(&[super::Id(11), super::Id(22)])),
+            serde_json::json!({ "recipients": ["11", "22"] })
+        );
     }
 }

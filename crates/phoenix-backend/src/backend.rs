@@ -379,6 +379,9 @@ pub trait Backend: Send + Sync + 'static {
     fn stop_ringing(&self, _channel: Id) -> BoxFuture<()> {
         Box::pin(async { Ok(()) })
     }
+    fn ring_call(&self, _channel: Id, _recipients: Option<Vec<Id>>) -> BoxFuture<()> {
+        Box::pin(async { Ok(()) })
+    }
     fn send_sticker(&self, _channel: Id, _sticker: Id) -> BoxFuture<()> {
         Box::pin(async { Err(BackendError(phoenix_i18n::t!("backend.stickers_unavailable").to_string())) })
     }
@@ -459,6 +462,13 @@ pub trait Backend: Send + Sync + 'static {
     fn roles_can_view(&self, _channel: Id, _roles: &[Id]) -> bool {
         true
     }
+    fn can_view_channel(&self, _channel: Id) -> bool {
+        true
+    }
+    fn channel_access_info(&self, _channel: Id) -> Option<crate::types::home::ChannelAccessInfo> {
+        None
+    }
+    fn set_show_hidden_channels(&self, _on: bool) {}
     fn member_can_view(&self, _channel: Id, _user: Id) -> bool {
         true
     }

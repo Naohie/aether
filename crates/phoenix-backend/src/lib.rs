@@ -44,6 +44,7 @@ pub mod types {
     pub mod commands;
     pub mod commands_state;
     pub mod connections;
+    pub mod custom_themes;
     pub mod events;
     pub mod friends;
     pub mod game_mention;

@@ -1,0 +1,28 @@
+# Aether Custom Theme — Cyber Emerald
+# Drop this file into the Aether window or place it inside your Aether themes/ folder.
+
+[meta]
+name = "Cyber Emerald"
+author = "Aether"
+description = "Deep obsidian surfaces paired with vivid emerald neon highlights and fireflies."
+version = "1.0.0"
+
+[appearance]
+accent = "#34D399"
+glass_panels = false
+panel_opacity = 0.82
+wallpaper = ""
+wallpaper_opacity = 0.75
+gpu_effect = "fireflies"
+
+[palette]
+bg_lowest = "#070D0B"
+bg_lower = "#0C1512"
+bg_low = "#101C18"
+bg_chat = "#13211C"
+surface_high = "#1A2E27"
+surface_higher = "#223B32"
+border = "#2E5446"
+text_strong = "#ECFDF5"
+text_default = "#CFEAE0"
+text_muted = "#82A89A"

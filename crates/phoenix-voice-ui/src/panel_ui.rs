@@ -1467,7 +1467,7 @@ pub fn voice_user_row<H: VoicePanelHost>(app: &H, entity: &Entity<H>, user: Id) 
     let mut f = flags(user);
     if me && app.voice().status != VoiceStatus::Idle {
         let fake_deaf = phoenix_voice::audio::fake_deafen();
-        f.self_mute = app.vc().mic_muted;
+        f.self_mute = app.vc().mic_muted || fake_deaf;
         f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let state = tk(idx::CHANNELS_DEFAULT);

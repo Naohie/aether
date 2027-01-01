@@ -433,3 +433,52 @@ fn call_create_emits_voice_flags_including_stream() {
         "expected VoiceFlags with stream=true and video=true, got {out:?}"
     );
 }
+
+#[test]
+fn hidden_channels_respect_toggle_and_clear_unread() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_show_hidden_channels(false);
+        }
+    }
+    let _guard = Reset;
+
+    let (cache, r) = ready_cache();
+    let g = r.guilds.iter().find(|g| !g.unavailable).unwrap().id;
+    let me = r.user.id;
+    // Remove Moderator (ADMINISTRATOR) role in this local cache so @everyone deny applies.
+    let member_update = serde_json::json!({
+        "guild_id": g.0.to_string(),
+        "roles": [],
+        "user": { "id": me.0.to_string(), "username": "phoenix", "discriminator": "0" }
+    });
+    cache.apply(&parse_dispatch("GUILD_MEMBER_UPDATE", &member_update.to_string()));
+
+    let ch_id = 700000000000000199u64;
+    let raw = serde_json::json!({
+        "id": ch_id.to_string(),
+        "type": 0,
+        "guild_id": g.0.to_string(),
+        "name": "secret-ops",
+        "position": 5,
+        "last_message_id": "700000000000000999",
+        "permission_overwrites": [
+            { "id": g.0.to_string(), "type": 0, "allow": "0", "deny": "1024" }
+        ]
+    });
+    cache.apply(&parse_dispatch("CHANNEL_CREATE", &raw.to_string()));
+
+    let mut prefs = Prefs::from_ready(&r);
+    prefs.reads.insert(ch_id, ReadMark { last_read: 0, mentions: 3 });
+
+    set_show_hidden_channels(false);
+    let chs_off = guild_channels(&cache, g, &prefs.ctx());
+    assert!(!chs_off.iter().any(|c| c.id == Id(ch_id)), "hidden channel must be excluded when disabled");
+
+    set_show_hidden_channels(true);
+    let chs_on = guild_channels(&cache, g, &prefs.ctx());
+    let hidden = chs_on.iter().find(|c| c.id == Id(ch_id)).expect("hidden channel must be included when enabled");
+    assert!(!hidden.unread, "hidden channel unread must be cleared");
+    assert_eq!(hidden.mentions, 0, "hidden channel mentions must be cleared");
+}

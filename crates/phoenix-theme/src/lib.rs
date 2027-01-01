@@ -426,6 +426,132 @@ fn bobor_override(i: usize) -> Option<u32> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CustomPalette {
+    pub accent: Option<u32>,
+    pub bg_lowest: Option<u32>,
+    pub bg_lower: Option<u32>,
+    pub bg_low: Option<u32>,
+    pub bg_chat: Option<u32>,
+    pub surface_high: Option<u32>,
+    pub surface_higher: Option<u32>,
+    pub border: Option<u32>,
+    pub text_strong: Option<u32>,
+    pub text_default: Option<u32>,
+    pub text_muted: Option<u32>,
+}
+
+impl CustomPalette {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitized(self) -> Self {
+        let m = |v: Option<u32>| v.map(|c| c & 0x00FF_FFFF);
+        Self {
+            accent: m(self.accent),
+            bg_lowest: m(self.bg_lowest),
+            bg_lower: m(self.bg_lower),
+            bg_low: m(self.bg_low),
+            bg_chat: m(self.bg_chat),
+            surface_high: m(self.surface_high),
+            surface_higher: m(self.surface_higher),
+            border: m(self.border),
+            text_strong: m(self.text_strong),
+            text_default: m(self.text_default),
+            text_muted: m(self.text_muted),
+        }
+    }
+
+    pub fn overlay(self, top: Self) -> Self {
+        Self {
+            accent: top.accent.or(self.accent),
+            bg_lowest: top.bg_lowest.or(self.bg_lowest),
+            bg_lower: top.bg_lower.or(self.bg_lower),
+            bg_low: top.bg_low.or(self.bg_low),
+            bg_chat: top.bg_chat.or(self.bg_chat),
+            surface_high: top.surface_high.or(self.surface_high),
+            surface_higher: top.surface_higher.or(self.surface_higher),
+            border: top.border.or(self.border),
+            text_strong: top.text_strong.or(self.text_strong),
+            text_default: top.text_default.or(self.text_default),
+            text_muted: top.text_muted.or(self.text_muted),
+        }
+    }
+}
+
+static CUSTOM_PALETTE: parking_lot::RwLock<CustomPalette> = parking_lot::RwLock::new(CustomPalette {
+    accent: None,
+    bg_lowest: None,
+    bg_lower: None,
+    bg_low: None,
+    bg_chat: None,
+    surface_high: None,
+    surface_higher: None,
+    border: None,
+    text_strong: None,
+    text_default: None,
+    text_muted: None,
+});
+
+pub fn set_custom_palette(palette: CustomPalette) {
+    let clean = palette.sanitized();
+    let mut guard = CUSTOM_PALETTE.write();
+    if *guard != clean {
+        *guard = clean;
+        drop(guard);
+        bump_style_generation();
+    }
+}
+
+pub fn custom_palette() -> CustomPalette {
+    *CUSTOM_PALETTE.read()
+}
+
+fn custom_palette_override(i: usize) -> Option<u32> {
+    let p = *CUSTOM_PALETTE.read();
+    if p.is_empty() {
+        return None;
+    }
+    let light = is_light();
+    if let Some(accent) = p.accent {
+        let accent_light = mix_rgb(accent, 0xFFFFFF, 0.22);
+        let accent_dark = mix_rgb(accent, 0x000000, 0.16);
+        match i {
+            idx::BACKGROUND_BRAND | idx::BRAND_500 => return Some(rgba_u32(accent, 0xFF)),
+            idx::BRAND_400 => return Some(rgba_u32(accent_light, 0xFF)),
+            idx::BRAND_460 => return Some(rgba_u32(mix_rgb(accent, accent_light, 0.45), 0xFF)),
+            idx::BRAND_560 => return Some(rgba_u32(accent_dark, 0xFF)),
+            idx::TEXT_BRAND | idx::TEXT_LINK => return Some(rgba_u32(if light { accent_dark } else { accent_light }, 0xFF)),
+            idx::MENTION_FOREGROUND => {
+                return Some(rgba_u32(if light { accent_dark } else { mix_rgb(accent_light, 0xFFFFFF, 0.35) }, 0xFF));
+            }
+            idx::MENTION_BACKGROUND => return Some(rgba_u32(accent, if light { 0x26 } else { 0x3D })),
+            idx::BACKGROUND_MOD_SUBTLE if !light => return Some(rgba_u32(accent_light, 0x18)),
+            idx::BACKGROUND_MOD_MUTED if !light => return Some(rgba_u32(accent_light, 0x22)),
+            idx::BACKGROUND_MOD_STRONG if !light => return Some(rgba_u32(accent_light, 0x34)),
+            _ => {}
+        }
+    }
+    let glass = BOBOR_GLASS.load(Ordering::Relaxed);
+    match i {
+        idx::BACKGROUND_BASE_LOWEST | idx::APP_FRAME_BACKGROUND => p.bg_lowest.map(|rgb| rgba_u32(rgb, if glass { 0xBC } else { 0xFF })),
+        idx::BACKGROUND_BASE_LOWER => p.bg_lower.map(|rgb| rgba_u32(rgb, if glass { 0xCC } else { 0xFF })),
+        idx::BACKGROUND_BASE_LOW => p.bg_low.map(|rgb| rgba_u32(rgb, if glass { 0xCC } else { 0xFF })),
+        idx::CHAT_BACKGROUND_DEFAULT => p.bg_chat.or(p.bg_low).map(|rgb| rgba_u32(rgb, if glass { 0xD0 } else { 0xFF })),
+        idx::BACKGROUND_SURFACE_HIGH => p.surface_high.map(|rgb| rgba_u32(rgb, if glass { 0xD8 } else { 0xFF })),
+        idx::BACKGROUND_SURFACE_HIGHER | idx::BACKGROUND_SURFACE_HIGHEST => p.surface_higher.map(|rgb| rgba_u32(rgb, if glass { 0xE4 } else { 0xFF })),
+        idx::SPOILER_HIDDEN_BACKGROUND => p.surface_higher.map(|rgb| rgba_u32(rgb, 0xFF)),
+        idx::BORDER_SUBTLE => p.border.map(|rgb| rgba_u32(rgb, 0x66)),
+        idx::BORDER_MUTED => p.border.map(|rgb| rgba_u32(rgb, 0x44)),
+        idx::APP_FRAME_BORDER => p.border.map(|rgb| rgba_u32(rgb, 0x78)),
+        idx::TEXT_STRONG => p.text_strong.map(|rgb| rgba_u32(rgb, 0xFF)),
+        idx::TEXT_DEFAULT => p.text_default.map(|rgb| rgba_u32(rgb, 0xFF)),
+        idx::TEXT_MUTED => p.text_muted.map(|rgb| rgba_u32(rgb, 0xFF)),
+        _ => None,
+    }
+}
+
 fn apply_panel_translucency(i: usize, color: u32) -> u32 {
     if !PANEL_TRANSLUCENCY.load(Ordering::Relaxed) {
         return color;
@@ -452,7 +578,9 @@ pub fn resolve(hex: u32) -> u32 {
         if let Some(v) = crate::profile_theme::lookup(i) {
             return v;
         }
-        let base = if let Some(v) = client_theme::lookup(i) {
+        let base = if let Some(v) = custom_palette_override(i) {
+            saturate(v)
+        } else if let Some(v) = client_theme::lookup(i) {
             saturate(v)
         } else if let Some(v) = bobor_override(i) {
             saturate(v)

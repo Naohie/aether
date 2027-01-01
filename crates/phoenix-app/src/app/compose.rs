@@ -92,9 +92,17 @@ impl PhoenixApp {
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             for (i, chunk) in chunks.into_iter().enumerate() {
+                if i > 0 {
+                    let _ = backend.trigger_typing(ch).await;
+                    let delay_ms = 1000 + ((i as u64).wrapping_mul(197) % 501);
+                    cx.background_executor().timer(Duration::from_millis(delay_ms)).await;
+                }
                 let r = if i == 0 { reply } else { None };
-                if let Ok(m) = backend.send_message(ch, chunk, r).await {
-                    let _ = this.update(cx, |this, cx| this.append_message(m, cx));
+                match backend.send_message(ch, chunk, r).await {
+                    Ok(m) => {
+                        let _ = this.update(cx, |this, cx| this.append_message(m, cx));
+                    }
+                    Err(_) => break,
                 }
             }
         })

@@ -301,7 +301,7 @@ fn voice_avatar<H: CallRoomHost>(app: &H, user: Id, size: f32) -> AnyElement {
     let mut f = phoenix_backend::voice_flags::flags(user);
     if me {
         let fake_deaf = phoenix_voice::audio::fake_deafen();
-        f.self_mute = app.vc().mic_muted;
+        f.self_mute = app.vc().mic_muted || fake_deaf;
         f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let local_muted = !me && prefs::prefs().lock().user(user).muted;
@@ -432,7 +432,7 @@ fn user_tile<H: CallRoomHost>(app: &H, user: Id, me: bool, (w, h, rule_w): (f32,
     let mut f = phoenix_backend::voice_flags::flags(user);
     if me {
         let fake_deaf = phoenix_voice::audio::fake_deafen();
-        f.self_mute = app.vc().mic_muted;
+        f.self_mute = app.vc().mic_muted || fake_deaf;
         f.self_deaf = app.vc().deafened || fake_deaf;
     }
     let speaking = app.voice().is_speaking(user);

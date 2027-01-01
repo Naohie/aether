@@ -51,38 +51,39 @@ It is dual-licensed under Apache-2.0 OR MIT. See [`NOTICE`](NOTICE), [`LICENSE-M
 | --- | --- |
 | ![Voice channel view](docs/screenshots/aether/voice-channel.png) | ![Light theme view](docs/screenshots/aether/theme-light.png) |
 
-## Download (`v0.1.4` — Windows only)
+## Download (`v0.1.5`)
 
-Prebuilt binaries for `v0.1.4` are currently **Windows x86_64 only** (Linux and macOS binaries are not attached to this release; build from source below if you are on Linux or macOS).
+Prebuilt binaries for `v0.1.5` are built automatically by GitHub Actions for Windows, Linux, and macOS (check the release page for attached assets):
 
-- **Release page:** [Aether `v0.1.4`](https://github.com/Naohie/aether/releases/tag/v0.1.4)
-- **Standalone executable:** [`aether-0.1.4-windows-x86_64.exe`](https://github.com/Naohie/aether/releases/download/v0.1.4/aether-0.1.4-windows-x86_64.exe)
-- **Portable archive (`.zip`):** [`aether-0.1.4-windows-x86_64.zip`](https://github.com/Naohie/aether/releases/download/v0.1.4/aether-0.1.4-windows-x86_64.zip)
-- **Checksums:** [`SHA256SUMS.txt`](https://github.com/Naohie/aether/releases/download/v0.1.4/SHA256SUMS.txt) (`sha256sum -c SHA256SUMS.txt`)
+- **Release page:** [Aether `v0.1.5`](https://github.com/Naohie/aether/releases/tag/v0.1.5)
+- **Windows (x86_64):** [`aether-0.1.5-windows-x86_64.exe`](https://github.com/Naohie/aether/releases/download/v0.1.5/aether-0.1.5-windows-x86_64.exe) / [`aether-0.1.5-windows-x86_64.zip`](https://github.com/Naohie/aether/releases/download/v0.1.5/aether-0.1.5-windows-x86_64.zip)
+- **Linux (x86_64) & macOS (Universal):** `.AppImage` / `.deb` / `.tar.gz` and `.dmg` / `.app.zip` on the release page
+- **Checksums:** [`SHA256SUMS.txt`](https://github.com/Naohie/aether/releases/download/v0.1.5/SHA256SUMS.txt) (`sha256sum -c SHA256SUMS.txt`)
 
 ## What Aether Adds Over Upstream
 
 Compared with upstream `RoxasYTB/project-phoenix`, Aether focuses on Windows daily-driving and built-in customization without external plugin loaders:
 
 - **Live GPU wallpapers & custom backgrounds:** any local `.png`, `.jpg`, `.webp`, or `.gif` image plus 6 procedural GPU-rendered effects (`Dusk Glow`, `Snowfall`, `Rain`, `Fireflies`, `Starfall`, `Butterflies`) that pause when unfocused in Game Mode.
-- **Themes, glass panels & Zen Mode:** 6 theme presets (`Aether Sky`, `Aether Purple`, `Midnight Violet`, `Dusk Plum`, `Adaptive Photo`, `Classic`), dominant color extraction from your wallpaper, custom accent picker, translucent glass panels with independent background/panel opacity sliders, spring UI animations, and Zen Mode (`Ctrl+Shift+Z`).
-- **DM & group calls + screen share:** fixed joining private and group calls and enabled Go Live screen sharing inside private calls (no longer restricted to servers).
-- **Windows screen-share audio & stream polish:** fixed screen-share audio capture on Windows (including playback device switches), smoother stream playback when idle, adaptive 1440p/60fps heuristics, and fractional-DPI jitter fix (`1.25×` / `1.5×`).
+- **Themes, glass panels & Zen Mode:** 6 theme presets (`Aether Sky`, `Aether Purple`, `Midnight Violet`, `Dusk Plum`, `Adaptive Photo`, `Classic`), dominant color extraction from your wallpaper, custom accent picker, live in-app **Palette Editor** (with `#HEX` paste & export), translucent glass panels with independent background/panel opacity sliders, spring UI animations, and Zen Mode (`Ctrl+Shift+Z`).
+- **Single-file custom themes (`.aether-theme.toml`):** BetterDiscord-style data-only theme files (no scripts or executable code) stored in `<config>/themes`, drag-and-drop import, skipped-file error display, and 3 examples in `docs/examples/`.
+- **DM & group calls + screen share:** fixed joining and ringing private and group calls and enabled Go Live screen sharing inside private calls (no longer restricted to servers).
+- **Windows screen-share audio & stream polish:** fixed screen-share audio capture on Windows (including playback device switches), smoother stream playback when idle, smooth screen-share encoding, and fractional-DPI jitter fix (`1.25×` / `1.5×`).
 - **RU / EN interface & RU↔EN layout fixer:** full English and Russian translations under **Settings → Aether**, plus a built-in keyboard layout converter (`Ctrl+Shift+L`).
 
 ## Other Built-in Tweaks (`Settings → Aether`)
 
 - **Performance & Games:** Game Mode / TS3 mode (~30 ms voice latency target, higher audio thread priority, pauses animations when unfocused) and an Anti-Telemetry toggle.
-- **Voice & Streams:** unlocked stream quality presets, 400% per-user volume boost, live call equalizer, speaking indicator, call duration timer, Fake Deafen button, and a voice join/leave log.
-- **Chat & Tools:** custom emoji/sticker fallback, automatic splitting for messages over 2000 characters, inline message translator, double-click to edit/reply, URL tracking parameter cleanup, and one-click media downloads into `Downloads/Aether`.
-- **Privacy & Profiles:** local deleted/edited message log, friend change notifications, silent typing, invisible read, showing hidden channels, local user tags, local name/avatar history, quick copy, and account creation dates.
+- **Voice & Streams:** 400% per-user volume boost, live call equalizer, speaking indicator, call duration timer, Fake Deafen button (off by default, auto-mutes mic when enabled), and a voice join/leave log.
+- **Chat & Tools:** custom emoji/sticker fallback (off by default), automatic splitting for messages over 2000 characters (off by default, paced with typing indicator and delay), inline message translator, double-click to edit/reply, URL tracking parameter cleanup, and one-click media downloads into `Downloads/Aether`.
+- **Privacy & Profiles:** local deleted/edited message log, friend change notifications, silent typing, invisible read, showing hidden channels (off by default, local preview only with no API requests), local user tags, local name/avatar history, quick copy, and account creation dates.
 - **Custom Sounds:** drop in your own `.wav`, `.mp3`, or `.ogg` files for incoming calls and voice join/leave sounds.
 
 No wallpapers or artwork are bundled in the repo or releases; pick any image from your own drive.
 
 ## Requirements
 
-- **Prebuilt releases (`v0.1.4`):** **Windows 10/11 (x86_64) only.** Linux and macOS are currently source-build only.
+- **Prebuilt releases (`v0.1.5`):** **Windows 10/11 (x86_64)**, Linux (x86_64), and macOS (Universal, unsigned).
 - **Optional (recommended for voice, video, and screen sharing):** [`ffmpeg`](https://ffmpeg.org/) installed on `PATH` or placed as `ffmpeg.exe` right next to `aether.exe`.
 
 ## Building from Source

@@ -39,6 +39,7 @@ pub use phoenix_settings_ui::appearance::{LOCAL_CLIENT_THEME, LOCAL_THEME, clien
 pub use phoenix_settings_ui::state::Prefs;
 
 pub fn sync_bobor(local: &LocalPrefs) {
+    use phoenix_backend::types::custom_themes;
     use phoenix_backend::types::local_prefs::BoborThemePreset;
     let preset = match local.bobor.theme_preset {
         BoborThemePreset::AetherSky => phoenix_theme::PurplePreset::AetherSky,
@@ -48,15 +49,42 @@ pub fn sync_bobor(local: &LocalPrefs) {
         BoborThemePreset::AdaptivePhoto => phoenix_theme::PurplePreset::AdaptivePhoto,
         BoborThemePreset::Classic => phoenix_theme::PurplePreset::Off,
     };
-    let wallpaper_path = local.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let active_theme = local
+        .bobor
+        .active_custom_theme
+        .as_deref()
+        .and_then(custom_themes::active_theme);
+    let theme_wallpaper = active_theme
+        .as_ref()
+        .and_then(|t| t.wallpaper.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let local_wallpaper = local.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let wallpaper_path = theme_wallpaper.or(local_wallpaper);
     let has_wallpaper = wallpaper_path.is_some();
     if let Some(path) = wallpaper_path
+        && !path.starts_with("http://")
+        && !path.starts_with("https://")
         && (local.bobor.adaptive_wallpaper_theme || local.bobor.theme_preset == BoborThemePreset::AdaptivePhoto)
     {
         crate::ui::live_wallpaper::extract_and_apply_palette(path);
     }
-    phoenix_theme::set_bobor_theme(preset, local.bobor.glass_panels, local.bobor.custom_accent);
-    phoenix_theme::set_panel_translucency(has_wallpaper || local.bobor.glass_panels, local.bobor.panel_opacity);
+    let glass = active_theme.as_ref().and_then(|t| t.glass_panels).unwrap_or(local.bobor.glass_panels);
+    let panel_opacity = active_theme.as_ref().and_then(|t| t.panel_opacity).unwrap_or(local.bobor.panel_opacity);
+    let accent = local
+        .bobor
+        .custom_palette
+        .accent
+        .or(local.bobor.custom_accent)
+        .or_else(|| active_theme.as_ref().and_then(|t| t.palette.accent.or(t.accent)));
+    let merged_palette = active_theme
+        .as_ref()
+        .map(|t| t.effective_palette())
+        .unwrap_or_default()
+        .overlay(local.bobor.custom_palette);
+    phoenix_theme::set_bobor_theme(preset, glass, accent);
+    phoenix_theme::set_custom_palette(merged_palette.to_theme_palette());
+    phoenix_theme::set_panel_translucency(has_wallpaper || glass, panel_opacity);
     phoenix_ui_kit::aether_motion::configure(
         local.bobor.motion_style.as_u8(),
         local.bobor.motion_speed.as_u8(),
@@ -119,6 +147,7 @@ pub fn load_prefs() -> Prefs {
         local.bobor.glass_panels = true;
         local.wallpaper_opacity = 0.85;
     }
+    let _ = phoenix_backend::types::custom_themes::reload_themes();
     phoenix_settings_ui::appearance::set_bobor_sync_hook(|p| sync_bobor(p));
     phoenix_settings_ui::appearance::set_reze_preset_hook(|left| {
         if left {
@@ -231,6 +260,7 @@ pub fn local_prefs_changed(app: &mut PhoenixApp, cx: &mut Context<PhoenixApp>) {
     crate::sounds::sync_prefs(&app.prefs.local);
     crate::voice::dave_key::sync_prefs(&app.prefs.local);
     crate::automation::sync(app.prefs.local.mcp_automation(), cx);
+    app.backend.set_show_hidden_channels(app.prefs.local.bobor.show_hidden_channels);
     app.prefs.local.save();
     cx.notify();
 }

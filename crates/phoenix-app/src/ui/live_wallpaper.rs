@@ -648,24 +648,52 @@ fn file_exists_cached(path: &str) -> bool {
     })
 }
 
+fn is_http_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+pub fn effective_live_mode(prefs: &LocalPrefs) -> LiveWallpaperMode {
+    prefs
+        .bobor
+        .active_custom_theme
+        .as_deref()
+        .and_then(phoenix_backend::types::custom_themes::active_theme)
+        .and_then(|t| t.gpu_effect)
+        .unwrap_or(prefs.live_wallpaper)
+}
+
 pub fn backdrop(prefs: &LocalPrefs, _window: &Window) -> Option<AnyElement> {
-    let path = prefs.wallpaper_image.as_deref()?.trim();
-    if path.is_empty() || !file_exists_cached(path) {
-        return None;
-    }
-    let opacity = prefs.wallpaper_opacity.clamp(0.10, 1.00);
+    let active_theme = prefs
+        .bobor
+        .active_custom_theme
+        .as_deref()
+        .and_then(phoenix_backend::types::custom_themes::active_theme);
+    let theme_wp = active_theme
+        .as_ref()
+        .and_then(|t| t.wallpaper.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let path = theme_wp.or_else(|| prefs.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+    let opacity = active_theme
+        .as_ref()
+        .and_then(|t| t.wallpaper_opacity)
+        .unwrap_or(prefs.wallpaper_opacity)
+        .clamp(0.10, 1.00);
+    let image = if is_http_url(path) {
+        img(gpui::SharedUri::from(path.to_owned()))
+    } else {
+        if !file_exists_cached(path) {
+            return None;
+        }
+        img(PathBuf::from(path))
+    };
     Some(
         div()
             .absolute()
             .inset_0()
             .size_full()
             .overflow_hidden()
-            .child(
-                img(PathBuf::from(path))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(opacity),
-            )
+            .child(image.size_full().object_fit(ObjectFit::Cover).opacity(opacity))
             .into_any_element(),
     )
 }

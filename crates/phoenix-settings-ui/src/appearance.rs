@@ -696,6 +696,13 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
             .into_any_element()
     };
 
+    let risk_note = || {
+        phoenix_i18n::tr(
+            "Violates Discord ToS and may increase the risk of account restrictions.",
+            "Нарушает ToS Discord и может повысить риск ограничений аккаунта.",
+        )
+    };
+
     let toggle_row = |id: &'static str,
                       label: &'static str,
                       sub: &'static str,
@@ -726,6 +733,50 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
                     .gap(z(2.))
                     .child(div().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::MEDIUM).text_color(c(tok(idx::TEXT_STRONG))).child(label))
                     .when(!sub.is_empty(), |d| d.child(div().text_size(z(12.)).line_height(z(16.)).text_color(c(tok(idx::TEXT_MUTED))).child(sub))),
+            )
+            .child(div().flex_none().child(controls::switch(eid(format!("aether-sw-knob-{id}")), on)))
+            .into_any_element()
+    };
+
+    let risk_toggle_row = |id: &'static str,
+                           label: &'static str,
+                           sub: &'static str,
+                           on: bool,
+                           setter: fn(&mut LocalPrefs, bool),
+                           cx: &mut Context<H>|
+     -> AnyElement {
+        div()
+            .id(eid(format!("aether-sw-{id}")))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(z(16.))
+            .py(z(10.))
+            .cursor_pointer()
+            .group(controls::SWITCH_ROW)
+            .on_click(cx.listener(move |a, _, _, cx| {
+                update_bobor(a, |p| setter(p, !on), cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(z(2.))
+                    .child(div().text_size(z(14.)).line_height(z(18.)).font_weight(FontWeight::MEDIUM).text_color(c(tok(idx::TEXT_STRONG))).child(label))
+                    .when(!sub.is_empty(), |d| d.child(div().text_size(z(12.)).line_height(z(16.)).text_color(c(tok(idx::TEXT_MUTED))).child(sub)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(5.))
+                            .pt(z(2.))
+                            .child(gpui::svg().path(phoenix_theme::icons::path("warning")).flex_none().size(z(12.)).text_color(c(tok(idx::TEXT_FEEDBACK_WARNING))))
+                            .child(div().flex_1().min_w_0().text_size(z(11.)).line_height(z(14.)).text_color(c(tok(idx::TEXT_FEEDBACK_WARNING))).child(risk_note())),
+                    ),
             )
             .child(div().flex_none().child(controls::switch(eid(format!("aether-sw-knob-{id}")), on)))
             .into_any_element()
@@ -1120,15 +1171,589 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
         ],
     );
 
+    let custom_themes_card = {
+        use phoenix_backend::types::custom_themes::{self, CustomThemeEntry};
+
+        let entries = custom_themes::cached_themes();
+        let active_name = b.active_custom_theme.clone();
+        let themes_dir_display = custom_themes::themes_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "themes/".to_owned());
+
+        let open_folder_btn = controls::button_sm(
+            eid("aether-themes-open-dir"),
+            phoenix_i18n::tr("Open Themes Folder", "Открыть папку тем"),
+            BtnKind::Secondary,
+        )
+        .on_click(cx.listener(|_, _, _, cx| {
+            if let Some(dir) = custom_themes::ensure_themes_dir() {
+                cx.open_with_system(&dir);
+            }
+        }));
+
+        let reload_btn = controls::button_sm(
+            eid("aether-themes-reload"),
+            phoenix_i18n::tr("Reload", "Обновить"),
+            BtnKind::Secondary,
+        )
+        .on_click(cx.listener(|a, _, _, cx| {
+            let _ = custom_themes::reload_themes();
+            update_bobor(a, |_| {}, cx);
+        }));
+
+        let import_btn = controls::button_sm(
+            eid("aether-themes-import"),
+            phoenix_i18n::tr("Import .aether-theme.toml", "Импортировать тему"),
+            BtnKind::Primary,
+        )
+        .on_click(cx.listener(|_, _, _, cx| {
+            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: None,
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = rx.await {
+                    let mut last_valid: Option<String> = None;
+                    for p in paths {
+                        if let Ok(CustomThemeEntry::Valid { file_name, .. }) = custom_themes::import_theme_file(&p) {
+                            last_valid = Some(file_name);
+                        }
+                    }
+                    let _ = this.update(cx, |a, cx| {
+                        update_bobor(
+                            a,
+                            |prefs| {
+                                if let Some(name) = last_valid {
+                                    prefs.bobor.active_custom_theme = Some(name);
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                }
+            })
+            .detach();
+        }));
+
+        let mut rows: Vec<AnyElement> = vec![
+            div()
+                .w_full()
+                .min_w_0()
+                .py(z(10.))
+                .flex()
+                .flex_col()
+                .gap(z(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(z(8.))
+                        .child(open_folder_btn)
+                        .child(import_btn)
+                        .child(reload_btn),
+                )
+                .child(
+                    div()
+                        .text_size(z(12.))
+                        .line_height(z(16.))
+                        .text_color(c(tok(idx::TEXT_MUTED)))
+                        .child(format!(
+                            "{} ({themes_dir_display})",
+                            phoenix_i18n::tr(
+                                "Drop any .aether-theme.toml file into the window to import",
+                                "Перетащи любой файл .aether-theme.toml в окно для импорта"
+                            )
+                        )),
+                )
+                .into_any_element(),
+        ];
+
+        if entries.is_empty() {
+            rows.push(
+                div()
+                    .w_full()
+                    .py(z(12.))
+                    .text_size(z(13.))
+                    .text_color(c(tok(idx::TEXT_MUTED)))
+                    .child(phoenix_i18n::tr(
+                        "No custom themes found yet. Place *.aether-theme.toml files in the themes folder or drag & drop one here.",
+                        "Кастомных тем пока нет. Положи файлы *.aether-theme.toml в папку тем или перетащи файл прямо в окно.",
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            for (idx_i, entry) in entries.into_iter().enumerate() {
+                match entry {
+                    CustomThemeEntry::Valid { file_name, theme, .. } => {
+                        let is_on = active_name.as_deref() == Some(file_name.as_str());
+                        let eff = theme.effective_palette();
+                        let preview_colors: Vec<u32> = [eff.accent, eff.bg_chat, eff.surface_high, eff.border]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        let fname_click = file_name.clone();
+                        let meta_line = format!(
+                            "v{} · {} · {}",
+                            theme.meta.version, theme.meta.author, file_name
+                        );
+                        rows.push(
+                            div()
+                                .id(eid(format!("aether-custom-theme-{idx_i}")))
+                                .w_full()
+                                .min_w_0()
+                                .py(z(10.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(z(14.))
+                                .cursor_pointer()
+                                .group(controls::SWITCH_ROW)
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    let target = fname_click.clone();
+                                    update_bobor(
+                                        a,
+                                        |p| {
+                                            if p.bobor.active_custom_theme.as_deref() == Some(target.as_str()) {
+                                                p.bobor.active_custom_theme = None;
+                                            } else {
+                                                p.bobor.active_custom_theme = Some(target);
+                                                p.ui.insert(LOCAL_CLIENT_THEME.into(), 0);
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(z(3.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(z(8.))
+                                                .child(
+                                                    div()
+                                                        .text_size(z(14.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(c(tok(idx::TEXT_STRONG)))
+                                                        .child(theme.meta.name),
+                                                )
+                                                .when(!preview_colors.is_empty(), |d| {
+                                                    d.child(
+                                                        div().flex().items_center().gap(z(4.)).children(preview_colors.into_iter().map(|rgb| {
+                                                            div()
+                                                                .size(z(10.))
+                                                                .rounded_full()
+                                                                .bg(c(rgb))
+                                                                .border_1()
+                                                                .border_color(c(tok(idx::BORDER_SUBTLE)))
+                                                        })),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(z(12.))
+                                                .line_height(z(16.))
+                                                .text_color(c(tok(idx::TEXT_DEFAULT)))
+                                                .child(theme.meta.description),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(z(11.))
+                                                .text_color(c(tok(idx::TEXT_MUTED)))
+                                                .child(meta_line),
+                                        ),
+                                )
+                                .child(div().flex_none().child(controls::switch(eid(format!("aether-custom-theme-sw-{idx_i}")), is_on)))
+                                .into_any_element(),
+                        );
+                    }
+                    CustomThemeEntry::Invalid { file_name, error, .. } => {
+                        rows.push(
+                            div()
+                                .id(eid(format!("aether-custom-theme-err-{idx_i}")))
+                                .w_full()
+                                .min_w_0()
+                                .py(z(10.))
+                                .flex()
+                                .items_start()
+                                .gap(z(10.))
+                                .child(
+                                    gpui::svg()
+                                        .path(phoenix_theme::icons::path("warning"))
+                                        .flex_none()
+                                        .mt(z(2.))
+                                        .size(z(16.))
+                                        .text_color(c(tok(idx::TEXT_FEEDBACK_WARNING))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(z(2.))
+                                        .child(
+                                            div()
+                                                .text_size(z(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(tok(idx::TEXT_FEEDBACK_WARNING)))
+                                                .child(format!(
+                                                    "{file_name} ({})",
+                                                    phoenix_i18n::tr("skipped", "пропущена")
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(z(12.))
+                                                .line_height(z(16.))
+                                                .text_color(c(tok(idx::TEXT_MUTED)))
+                                                .child(error),
+                                        ),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+
+        group_card(
+            phoenix_i18n::tr("CUSTOM THEMES (.AETHER-THEME.TOML)", "КАСТОМНЫЕ ТЕМЫ (.AETHER-THEME.TOML)"),
+            rows,
+        )
+    };
+
+    let palette_editor_card = {
+        use phoenix_backend::types::custom_themes::{self, CustomPaletteConfig, CustomTheme, CustomThemeMeta};
+
+        let pal = b.custom_palette;
+        let has_any = !pal.is_empty();
+
+        type PaletteGetter = fn(&CustomPaletteConfig) -> Option<u32>;
+        type PaletteSetter = fn(&mut CustomPaletteConfig, Option<u32>);
+
+        let slots: &[(&'static str, &'static str, &'static str, PaletteGetter, PaletteSetter, &[u32])] = &[
+            (
+                "accent",
+                "Accent",
+                "Акцент",
+                |p| p.accent,
+                |p, v| p.accent = v,
+                &[0x8B5CF6, 0xA855F7, 0xF472B6, 0x38BDF8, 0x34D399, 0xFB7185, 0xF59E0B, 0x5865F2],
+            ),
+            (
+                "bg-lowest",
+                "App Frame",
+                "Рамка окна",
+                |p| p.bg_lowest,
+                |p, v| p.bg_lowest = v,
+                &[0x09090D, 0x0D0814, 0x0B111A, 0x070D0B, 0x140E12, 0x121218, 0x0E131F, 0x1A1B26],
+            ),
+            (
+                "bg-lower",
+                "Sidebar",
+                "Боковая панель",
+                |p| p.bg_lower,
+                |p, v| p.bg_lower = v,
+                &[0x111216, 0x140D1E, 0x101826, 0x0C1512, 0x1B1218, 0x171821, 0x131A2A, 0x1F2233],
+            ),
+            (
+                "bg-low",
+                "Panels & Cards",
+                "Панели и карточки",
+                |p| p.bg_low,
+                |p, v| p.bg_low = v,
+                &[0x18191F, 0x1A1128, 0x152033, 0x101C18, 0x241720, 0x1E202B, 0x182236, 0x24283B],
+            ),
+            (
+                "bg-chat",
+                "Chat Background",
+                "Фон чата",
+                |p| p.bg_chat,
+                |p, v| p.bg_chat = v,
+                &[0x1C1D24, 0x1E142E, 0x182438, 0x13211C, 0x261A24, 0x222430, 0x1C273D, 0x282C3E],
+            ),
+            (
+                "surface-high",
+                "Elevated Surface",
+                "Карточки и поле ввода",
+                |p| p.surface_high,
+                |p, v| p.surface_high = v,
+                &[0x252730, 0x291C3E, 0x21314A, 0x1A2E27, 0x33222F, 0x2B2E3D, 0x24334F, 0x32374D],
+            ),
+            (
+                "surface-higher",
+                "Hover / Active Surface",
+                "Наведение и активные блоки",
+                |p| p.surface_higher,
+                |p, v| p.surface_higher = v,
+                &[0x313440, 0x362552, 0x2B3F5E, 0x223B32, 0x422C3D, 0x373B4F, 0x2E4163, 0x3D435E],
+            ),
+            (
+                "border",
+                "Borders",
+                "Границы",
+                |p| p.border,
+                |p, v| p.border = v,
+                &[0x3F4354, 0x54387D, 0x3E5A82, 0x2E5446, 0x634059, 0x4C516B, 0x476491, 0x565F89],
+            ),
+            (
+                "text-strong",
+                "Primary Text",
+                "Основной текст",
+                |p| p.text_strong,
+                |p, v| p.text_strong = v,
+                &[0xFFFFFF, 0xFFF5FA, 0xF0F7FF, 0xECFDF5, 0xFEF3C7, 0xE2E8F0, 0xC0CAF5, 0xF5E0DC],
+            ),
+            (
+                "text-default",
+                "Message Text",
+                "Текст сообщений",
+                |p| p.text_default,
+                |p, v| p.text_default = v,
+                &[0xE3E5E8, 0xEBDCE6, 0xD5E4F2, 0xCFEAE0, 0xE6DFD3, 0xCBD5E1, 0xA9B1D6, 0xCDD6F4],
+            ),
+            (
+                "text-muted",
+                "Muted Text",
+                "Приглушённый текст",
+                |p| p.text_muted,
+                |p, v| p.text_muted = v,
+                &[0x949BA4, 0xA78EA1, 0x8CA5BF, 0x82A89A, 0xA89B91, 0x94A3B8, 0x787C99, 0xA6ADC8],
+            ),
+        ];
+
+        let mut rows: Vec<AnyElement> = vec![
+            div()
+                .w_full()
+                .min_w_0()
+                .py(z(10.))
+                .flex()
+                .flex_col()
+                .gap(z(8.))
+                .child(
+                    div()
+                        .text_size(z(12.))
+                        .line_height(z(16.))
+                        .text_color(c(tok(idx::TEXT_MUTED)))
+                        .child(phoenix_i18n::tr(
+                            "Customize theme palette colors live inside Aether, paste any #RRGGBB hex from clipboard, or export as a .aether-theme.toml file.",
+                            "Меняй палитру темы прямо в приложении, вставляй любой #RRGGBB цвет из буфера или сохрани результат в файл .aether-theme.toml.",
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(z(8.))
+                        .child(
+                            controls::button_sm(
+                                eid("aether-palette-export"),
+                                phoenix_i18n::tr("Save as .aether-theme.toml", "Сохранить как .aether-theme.toml"),
+                                BtnKind::Primary,
+                            )
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                let local = a.prefs().local.clone();
+                                let active = local
+                                    .bobor
+                                    .active_custom_theme
+                                    .as_deref()
+                                    .and_then(custom_themes::active_theme);
+                                let merged = active
+                                    .as_ref()
+                                    .map(|t| t.effective_palette())
+                                    .unwrap_or_default()
+                                    .overlay(local.bobor.custom_palette);
+                                let export = CustomTheme {
+                                    meta: CustomThemeMeta {
+                                        name: "My Aether Palette".to_owned(),
+                                        author: "User".to_owned(),
+                                        description: "Exported from Aether in-app palette editor".to_owned(),
+                                        version: "1.0.0".to_owned(),
+                                    },
+                                    accent: merged.accent.or(local.bobor.custom_accent),
+                                    glass_panels: Some(local.bobor.glass_panels),
+                                    panel_opacity: Some(local.bobor.panel_opacity),
+                                    wallpaper: local.wallpaper_image.clone(),
+                                    wallpaper_opacity: Some(local.wallpaper_opacity),
+                                    gpu_effect: Some(local.live_wallpaper),
+                                    palette: merged,
+                                };
+                                if let Ok(path) = custom_themes::export_theme_file("my-palette", &export)
+                                    && let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                                {
+                                    update_bobor(
+                                        a,
+                                        |p| {
+                                            p.bobor.active_custom_theme = Some(fname);
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                        )
+                        .when(has_any, |d| {
+                            d.child(
+                                controls::button_sm(
+                                    eid("aether-palette-reset-all"),
+                                    phoenix_i18n::tr("Reset All Colors", "Сбросить всю палитру"),
+                                    BtnKind::Secondary,
+                                )
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    update_bobor(
+                                        a,
+                                        |p| {
+                                            p.bobor.custom_palette = CustomPaletteConfig::default();
+                                        },
+                                        cx,
+                                    );
+                                })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        ];
+
+        for &(slug, label_en, label_ru, getter, setter, swatches) in slots {
+            let current = getter(&pal);
+            let hex_label = current
+                .map(|rgb| format!("#{:06X}", rgb & 0x00FF_FFFF))
+                .unwrap_or_else(|| phoenix_i18n::tr("Auto", "Авто").to_owned());
+
+            let swatch_els = swatches.iter().enumerate().map(|(si, &rgb)| {
+                let selected = current == Some(rgb);
+                div()
+                    .id(eid(format!("aether-pal-{slug}-{si}")))
+                    .size(z(20.))
+                    .rounded(z(6.))
+                    .bg(c(rgb))
+                    .border_2()
+                    .border_color(if selected { c(tok(idx::WHITE)) } else { c(tok(idx::BORDER_SUBTLE)) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        update_bobor(
+                            a,
+                            |p| {
+                                setter(&mut p.bobor.custom_palette, Some(rgb));
+                                p.ui.insert(LOCAL_CLIENT_THEME.into(), 0);
+                            },
+                            cx,
+                        );
+                    }))
+            });
+
+            let paste_btn = controls::button_sm(
+                eid(format!("aether-pal-paste-{slug}")),
+                phoenix_i18n::tr("Paste #HEX", "Вставить #HEX"),
+                BtnKind::Secondary,
+            )
+            .on_click(cx.listener(move |a, _, _, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && let Ok(rgb) = custom_themes::parse_hex_color(&text)
+                {
+                    update_bobor(
+                        a,
+                        |p| {
+                            setter(&mut p.bobor.custom_palette, Some(rgb));
+                            p.ui.insert(LOCAL_CLIENT_THEME.into(), 0);
+                        },
+                        cx,
+                    );
+                }
+            }));
+
+            let reset_btn = current.map(|_| {
+                controls::button_sm(
+                    eid(format!("aether-pal-reset-{slug}")),
+                    phoenix_i18n::tr("Reset", "Сброс"),
+                    BtnKind::Secondary,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    update_bobor(a, |p| setter(&mut p.bobor.custom_palette, None), cx);
+                }))
+            });
+
+            rows.push(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .py(z(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(z(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(z(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(z(8.))
+                                    .child(
+                                        div()
+                                            .size(z(14.))
+                                            .rounded(z(4.))
+                                            .bg(current.map(c).unwrap_or_else(|| c(tok(idx::BACKGROUND_SURFACE_HIGH))))
+                                            .border_1()
+                                            .border_color(c(tok(idx::BORDER_SUBTLE))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(z(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(tok(idx::TEXT_STRONG)))
+                                            .child(phoenix_i18n::tr(label_en, label_ru)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(z(11.))
+                                    .text_color(c(tok(idx::TEXT_MUTED)))
+                                    .child(hex_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(z(6.))
+                            .children(swatch_els)
+                            .child(paste_btn)
+                            .children(reset_btn),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        group_card(
+            phoenix_i18n::tr("PALETTE EDITOR (LIVE COLORS)", "РЕДАКТОР ПАЛИТРЫ ТЕМЫ"),
+            rows,
+        )
+    };
+
     let voice_card = group_card(
         phoenix_i18n::tr("VOICE & STREAMS", "СТРИМЫ И ВОЙС"),
         vec![
-            toggle_row("unlock-stream", phoenix_i18n::tr("Unlock Stream Quality", "Разблокировать качество демки"), phoenix_i18n::tr("Choose 720p / 1080p / 1440p / Source and 60 FPS freely", "Свободный выбор 720p / 1080p / 2K / Source и 60 FPS"), b.unlock_stream_quality, |p, v| p.bobor.unlock_stream_quality = v, cx),
+            risk_toggle_row("unlock-stream", phoenix_i18n::tr("Unlock Stream Quality", "Разблокировать качество демки"), phoenix_i18n::tr("Choose 720p / 1080p / 1440p / Source and 60 FPS freely", "Свободный выбор 720p / 1080p / 2K / Source и 60 FPS"), b.unlock_stream_quality, |p, v| p.bobor.unlock_stream_quality = v, cx),
             toggle_row("voice-boost", phoenix_i18n::tr("400% Volume Boost", "Усиление громкости до 400%"), phoenix_i18n::tr("Extended per-user volume slider up to 400%", "Расширенный ползунок громкости собеседников"), b.voice_boost_400, |p, v| p.bobor.voice_boost_400 = v, cx),
             toggle_row("voice-equalizer", phoenix_i18n::tr("Call Voice Equalizer", "Эквалайзер голоса в звонке"), phoenix_i18n::tr("Compact live audio level bar (pauses when unfocused)", "Компактная полоса уровня голоса (замирает вне фокуса)"), b.voice_equalizer, |p, v| p.bobor.voice_equalizer = v, cx),
             toggle_row("speaking-overlay", phoenix_i18n::tr("Speaking Indicator", "Индикатор «Кто говорит»"), phoenix_i18n::tr("Highlights the active speaker in the voice panel", "Подсвечивает активного говорящего в панели звонка"), b.speaking_overlay, |p, v| p.bobor.speaking_overlay = v, cx),
             toggle_row("call-timer", phoenix_i18n::tr("Call Duration Timer", "Таймер длительности звонка"), phoenix_i18n::tr("Shows elapsed time for the current call", "Показывает время текущего звонка"), b.call_timer, |p, v| p.bobor.call_timer = v, cx),
-            toggle_row("fake-deafen", "Fake Deafen", phoenix_i18n::tr("Shows the Fake Deaf button in the voice panel (appears deafened while still hearing)", "Показывает кнопку Fake Deaf в панели войса (для других ты оглушён, но продолжаешь слышать)"), b.fake_deafen, |p, v| p.bobor.fake_deafen = v, cx),
+            risk_toggle_row("fake-deafen", "Fake Deafen", phoenix_i18n::tr("Shows the Fake Deaf button in the voice panel (auto-mutes your mic and appears deafened while still hearing)", "Показывает кнопку Fake Deaf в панели войса (автоматически выключает микрофон и показывает оглушение, но ты продолжаешь слышать)"), b.fake_deafen, |p, v| p.bobor.fake_deafen = v, cx),
             toggle_row("voice-log", phoenix_i18n::tr("Voice Channel Log", "Лог войс-канала"), phoenix_i18n::tr("Shows a compact join/leave feed (dismissible with X)", "Показывает компактную ленту входов и выходов (скрывается крестиком)"), b.voice_log, |p, v| p.bobor.voice_log = v, cx),
         ],
     );
@@ -1136,8 +1761,8 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
     let chat_card = group_card(
         phoenix_i18n::tr("CHAT & NITRO TOOLS", "ЧАТ И ФИЧИ"),
         vec![
-            toggle_row("fake-nitro", phoenix_i18n::tr("FakeNitro Emojis & Stickers", "FakeNitro эмодзи и стикеры"), phoenix_i18n::tr("Sends custom and animated emojis from other servers", "Отправляет кастомные и анимированные эмодзи с других серверов"), b.fake_nitro, |p, v| p.bobor.fake_nitro = v, cx),
-            toggle_row("long-messages", phoenix_i18n::tr("Long Messages (>2000 chars)", "Длинные сообщения (>2000 символов)"), phoenix_i18n::tr("Automatically splits long messages into parts when sending", "Автоматически разбивает длинный текст на части при отправке"), b.long_message_split, |p, v| p.bobor.long_message_split = v, cx),
+            risk_toggle_row("fake-nitro", phoenix_i18n::tr("FakeNitro Emojis & Stickers", "FakeNitro эмодзи и стикеры"), phoenix_i18n::tr("Sends custom and animated emojis from other servers", "Отправляет кастомные и анимированные эмодзи с других серверов"), b.fake_nitro, |p, v| p.bobor.fake_nitro = v, cx),
+            risk_toggle_row("long-messages", phoenix_i18n::tr("Long Messages (>2000 chars)", "Длинные сообщения (>2000 символов)"), phoenix_i18n::tr("Automatically splits long messages into parts when sending", "Автоматически разбивает длинный текст на части при отправке"), b.long_message_split, |p, v| p.bobor.long_message_split = v, cx),
             toggle_row("layout-converter", phoenix_i18n::tr("Keyboard Layout Converter (Ctrl+Shift+L)", "Конвертер раскладки (Ctrl+Shift+L)"), phoenix_i18n::tr("Fixes mistyped RU/EN keyboard text right in the composer", "Исправляет текст ghbdtn → привет прямо в поле ввода"), b.layout_converter, |p, v| p.bobor.layout_converter = v, cx),
             div()
                 .w_full()
@@ -1194,7 +1819,7 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
             toggle_row("friend-notifier", phoenix_i18n::tr("Friend Activity Notifier", "Уведомления о друзьях"), phoenix_i18n::tr("Notifies on friend removals, name changes, and avatar updates", "Сообщает об удалении из друзей, смене ника или аватара"), b.friend_notifier, |p, v| p.bobor.friend_notifier = v, cx),
             toggle_row("silent-typing", phoenix_i18n::tr("Silent Typing", "Тихий набор"), phoenix_i18n::tr("Hides the \"is typing...\" indicator", "Не отправляет индикатор «печатает...»"), b.silent_typing, |p, v| p.bobor.silent_typing = v, cx),
             toggle_row("invisible-read", phoenix_i18n::tr("Invisible Read", "Невидимое прочтение"), phoenix_i18n::tr("Disables auto-marking read when opening chats (use Mark as Read manually)", "Не отмечает чаты прочитанными автоматически (только вручную через «Отметить как прочитанным»)"), b.invisible_read, |p, v| p.bobor.invisible_read = v, cx),
-            toggle_row("hidden-channels", phoenix_i18n::tr("Show Hidden Channels", "Показывать скрытые каналы"), phoenix_i18n::tr("Displays restricted channels in the server sidebar", "Отображает закрытые каналы в списке сервера"), b.show_hidden_channels, |p, v| p.bobor.show_hidden_channels = v, cx),
+            risk_toggle_row("hidden-channels", phoenix_i18n::tr("Show Hidden Channels", "Показывать скрытые каналы"), phoenix_i18n::tr("Displays restricted channels in the server sidebar (local preview only, no API requests)", "Отображает закрытые каналы в списке сервера (только локальный просмотр, без запросов в API)"), b.show_hidden_channels, |p, v| p.bobor.show_hidden_channels = v, cx),
             toggle_row("user-tags", phoenix_i18n::tr("Local User Tags", "Локальные теги к людям"), phoenix_i18n::tr("Colored labels next to usernames (visible only to you)", "Цветные ярлыки рядом с никами (видны только тебе)"), b.user_tags_enabled, |p, v| p.bobor.user_tags_enabled = v, cx),
             toggle_row("identity-history", phoenix_i18n::tr("Local Name & Avatar History", "Локальная история ников и аватарок"), phoenix_i18n::tr("Remembers previous display names in user profiles", "Запоминает старые имена в профиле пользователя"), b.name_history_enabled, |p, v| p.bobor.name_history_enabled = v, cx),
             toggle_row("quick-copy", phoenix_i18n::tr("Quick Copy", "Быстрое копирование"), phoenix_i18n::tr("Name, ID, and avatar URL in context menus", "Имя, ID и ссылка на аватар в контекстном меню"), b.quick_copy, |p, v| p.bobor.quick_copy = v, cx),
@@ -1234,6 +1859,8 @@ pub fn aether_page<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement 
         )
         .child(perf_card)
         .child(theme_card)
+        .child(custom_themes_card)
+        .child(palette_editor_card)
         .child(voice_card)
         .child(chat_card)
         .child(privacy_card)
@@ -1303,6 +1930,13 @@ pub fn bobor_mods<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
         update_bobor(a, |p| p.bobor.custom_accent = None, cx);
     }));
 
+    let risk_note = || {
+        phoenix_i18n::tr(
+            "Violates Discord ToS and may increase the risk of account restrictions.",
+            "Нарушает ToS Discord и может повысить риск ограничений аккаунта.",
+        )
+    };
+
     let toggle_row = |id: &'static str,
                       label: &'static str,
                       on: bool,
@@ -1322,6 +1956,38 @@ pub fn bobor_mods<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
                 update_bobor(a, |p| setter(p, !on), cx);
             }))
             .child(div().flex_1().min_w_0().text_size(z(14.)).line_height(z(18.)).text_color(c(tok(idx::TEXT_DEFAULT))).child(label))
+            .child(controls::switch(eid(format!("bobor-sw-knob-{id}")), on))
+            .into_any_element()
+    };
+
+    let risk_toggle_row = |id: &'static str,
+                           label: &'static str,
+                           on: bool,
+                           setter: fn(&mut LocalPrefs, bool),
+                           cx: &mut Context<H>|
+     -> AnyElement {
+        div()
+            .id(eid(format!("bobor-sw-{id}")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(z(12.))
+            .py(z(6.))
+            .cursor_pointer()
+            .group(controls::SWITCH_ROW)
+            .on_click(cx.listener(move |a, _, _, cx| {
+                update_bobor(a, |p| setter(p, !on), cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(z(2.))
+                    .child(div().text_size(z(14.)).line_height(z(18.)).text_color(c(tok(idx::TEXT_DEFAULT))).child(label))
+                    .child(div().text_size(z(11.)).line_height(z(14.)).text_color(c(tok(idx::TEXT_FEEDBACK_WARNING))).child(risk_note())),
+            )
             .child(controls::switch(eid(format!("bobor-sw-knob-{id}")), on))
             .into_any_element()
     };
@@ -1481,16 +2147,16 @@ pub fn bobor_mods<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
                 .gap(z(2.))
                 .pt(z(4.))
                 .child(toggle_row("glass-panels", phoenix_i18n::tr("Glass Panels (translucent panels over art)", "Glass Panels (прозрачные панели под арт)"), b.glass_panels, |p, v| p.bobor.glass_panels = v, cx))
-                .child(toggle_row("unlock-stream", phoenix_i18n::tr("Unlock Stream Quality (720p/1080p/1440p/Source & 60 FPS)", "Unlock Stream Quality (любые 720p/1080p/2K/Source и 60 FPS)"), b.unlock_stream_quality, |p, v| p.bobor.unlock_stream_quality = v, cx))
-                .child(toggle_row("fake-nitro", phoenix_i18n::tr("FakeNitro (emojis & stickers from other servers)", "FakeNitro (эмодзи и стикеры с других серверов)"), b.fake_nitro, |p, v| p.bobor.fake_nitro = v, cx))
-                .child(toggle_row("long-messages", phoenix_i18n::tr("Long Messages (>2000 chars, auto-split)", "Длинные сообщения (>2000 символов, авто-разбиение)"), b.long_message_split, |p, v| p.bobor.long_message_split = v, cx))
+                .child(risk_toggle_row("unlock-stream", phoenix_i18n::tr("Unlock Stream Quality (720p/1080p/1440p/Source & 60 FPS)", "Unlock Stream Quality (любые 720p/1080p/2K/Source и 60 FPS)"), b.unlock_stream_quality, |p, v| p.bobor.unlock_stream_quality = v, cx))
+                .child(risk_toggle_row("fake-nitro", phoenix_i18n::tr("FakeNitro (emojis & stickers from other servers)", "FakeNitro (эмодзи и стикеры с других серверов)"), b.fake_nitro, |p, v| p.bobor.fake_nitro = v, cx))
+                .child(risk_toggle_row("long-messages", phoenix_i18n::tr("Long Messages (>2000 chars, auto-split)", "Длинные сообщения (>2000 символов, авто-разбиение)"), b.long_message_split, |p, v| p.bobor.long_message_split = v, cx))
                 .child(toggle_row("layout-converter", phoenix_i18n::tr("Layout Converter (Ctrl+Shift+L: RU↔EN)", "Конвертер раскладки (Ctrl+Shift+L: ghbdtn → привет)"), b.layout_converter, |p, v| p.bobor.layout_converter = v, cx))
                 .child(toggle_row("anti-telemetry", phoenix_i18n::tr("Anti-Telemetry (block Discord analytics)", "Анти-телеметрия (блокировать аналитику Discord)"), b.anti_telemetry, |p, v| p.bobor.anti_telemetry = v, cx))
                 .child(toggle_row("user-tags", phoenix_i18n::tr("Local User Tags", "Локальные теги к людям"), b.user_tags_enabled, |p, v| p.bobor.user_tags_enabled = v, cx))
                 .child(toggle_row("identity-history", phoenix_i18n::tr("Local Name & Avatar History", "Локальная история ников и аватарок"), b.name_history_enabled, |p, v| p.bobor.name_history_enabled = v, cx))
                 .child(toggle_row("voice-equalizer", phoenix_i18n::tr("Call Voice Equalizer", "Эквалайзер голоса в звонке"), b.voice_equalizer, |p, v| p.bobor.voice_equalizer = v, cx))
                 .child(toggle_row("voice-log", phoenix_i18n::tr("Voice Channel Log", "Лог войс-канала"), b.voice_log, |p, v| p.bobor.voice_log = v, cx))
-                .child(toggle_row("fake-deafen", phoenix_i18n::tr("Fake Deafen (button in voice panel)", "Fake Deafen (кнопка в панели войса)"), b.fake_deafen, |p, v| p.bobor.fake_deafen = v, cx))
+                .child(risk_toggle_row("fake-deafen", phoenix_i18n::tr("Fake Deafen (button in voice panel)", "Fake Deafen (кнопка в панели войса)"), b.fake_deafen, |p, v| p.bobor.fake_deafen = v, cx))
                 .child(toggle_row("quick-media-download", phoenix_i18n::tr("One-Click Media Download", "Быстрое скачивание медиа в 1 клик"), b.quick_media_download, |p, v| p.bobor.quick_media_download = v, cx))
                 .child(toggle_row("zen-mode", phoenix_i18n::tr("Zen Mode (Ctrl+Shift+Z: hide sidebars)", "Zen-режим (Ctrl+Shift+Z: скрыть боковые панели)"), b.zen_mode, |p, v| p.bobor.zen_mode = v, cx))
                 .child(toggle_row("message-logger", phoenix_i18n::tr("Message Logger (deleted & edited)", "Лог удалённых и изменённых сообщений"), b.message_logger, |p, v| p.bobor.message_logger = v, cx))
@@ -1499,7 +2165,7 @@ pub fn bobor_mods<H: SettingsHost>(app: &H, cx: &mut Context<H>) -> AnyElement {
                 .child(toggle_row("invisible-read", phoenix_i18n::tr("Invisible Read (don't auto-mark read)", "Невидимое прочтение (не отмечать автоматически)"), b.invisible_read, |p, v| p.bobor.invisible_read = v, cx))
                 .child(toggle_row("double-click", phoenix_i18n::tr("Double-Click: Edit / Reply", "Двойной клик: редактировать / ответить"), b.double_click_action, |p, v| p.bobor.double_click_action = v, cx))
                 .child(toggle_row("call-timer", phoenix_i18n::tr("Call Duration Timer", "Таймер длительности звонка"), b.call_timer, |p, v| p.bobor.call_timer = v, cx))
-                .child(toggle_row("hidden-channels", phoenix_i18n::tr("Show Hidden Channels", "Показывать скрытые каналы"), b.show_hidden_channels, |p, v| p.bobor.show_hidden_channels = v, cx))
+                .child(risk_toggle_row("hidden-channels", phoenix_i18n::tr("Show Hidden Channels", "Показывать скрытые каналы"), b.show_hidden_channels, |p, v| p.bobor.show_hidden_channels = v, cx))
                 .child(
                     div()
                         .flex()

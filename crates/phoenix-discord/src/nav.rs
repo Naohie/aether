@@ -276,6 +276,7 @@ fn extra(cache: &Cache, c: &api::Channel) -> ChannelExtra {
         })
     };
     let group = c.kind == ChannelType::GroupDm;
+    let perms_known = c.guild_id.is_none_or(|g| cache.current_user().is_some_and(|me| cache.member(g, me.id).is_some()));
     let perms = cache.permissions_in(c.id);
     let locked_thread = c.kind.is_thread() && c.thread_metadata.as_ref().is_some_and(|m| m.locked);
     let send_bit = if c.kind.is_thread() { api::Permissions::SEND_MESSAGES_IN_THREADS } else { api::Permissions::SEND_MESSAGES };
@@ -294,6 +295,7 @@ fn extra(cache: &Cache, c: &api::Channel) -> ChannelExtra {
         media: c.kind == api::ChannelType::GuildMedia,
         only_system: c.flags & HAS_ONLY_SYSTEM_MESSAGES != 0,
         spoiler: c.flags & SPOILER_CHANNEL != 0,
+        view_denied: c.guild_id.is_some() && perms_known && !perms.contains(api::Permissions::VIEW_CHANNEL),
         nsfw: c.nsfw,
         locked: everyone_denied(c),
         group_icon: c

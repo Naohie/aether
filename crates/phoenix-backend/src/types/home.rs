@@ -51,6 +51,19 @@ pub struct ChannelExtra {
     pub media: bool,
     pub only_system: bool,
     pub spoiler: bool,
+    pub view_denied: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelAccessInfo {
+    pub can_view: bool,
+    pub everyone_can_view: bool,
+    pub permissions_bits: u64,
+    pub allowed_roles: Vec<(Id, SharedString, Option<u32>)>,
+    pub denied_roles: Vec<(Id, SharedString, Option<u32>)>,
+    pub allowed_members: Vec<Id>,
+    pub slowmode: u32,
+    pub nsfw: bool,
 }
 
 #[derive(Clone, Debug, Default)]

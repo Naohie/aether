@@ -15,6 +15,7 @@ pub mod announce;
 pub mod app_launcher;
 pub mod attach;
 pub mod automod;
+pub mod hidden_gate;
 pub mod gif_favorite;
 pub mod plaintext;
 pub mod composer;
@@ -136,47 +137,54 @@ pub fn render(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixApp
                 .flex()
                 .flex_row()
                 .child(
-                    panels::track_drop(div().id("chat-column"), file_drop::Zone::Chat)
-                        .group("chat-drop")
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, window, cx| {
-                            let direct = file_drop::shift_held() || window.modifiers().shift;
-                            panels::drop_ended();
-                            a.drop_files(paths.paths().to_vec(), direct, window, cx)
-                        }))
-                        .children(thread_banner::render(app, cx))
-                        .children(crate::ui::join_flow::verification_banner(app, cx))
-                        .children(phoenix_chat_ui::header::discovery_notice(app, cx))
-                        .child(
-                            crate::ui::a11y::named(div().id("chat-messages"), gpui::Role::List, || crate::t!("a11y.messages_in", name = a11y_channel()))
-                                .flex_1()
-                                .min_h_0()
-                                .relative()
-                                .mb(z(-16.))
-                                .on_mouse_down(gpui::MouseButton::Left, selection::on_down)
-                                .map(|d| match app.regions.as_ref() {
-                                    Some(r) => d.child(r.messages()),
-                                    None => d
-                                        .children(message_list_parts(entity.clone(), app.lists.message_list.clone()))
-                                        .child(rows::load_when_visible(cx.entity()))
-                                        .children(scrollbar::auto_scrollbar(&app.lists.message_list, app.sel.channel.map_or(0, |c| c.0))),
-                                })
-                                .child(selection::listener(app.lists.message_list.clone()))
-                                .children(panels::new_messages_bar(app, cx))
-                                .children(panels::jump_bar(app, cx)),
-                        )
-                        .child(match app.regions.as_ref().filter(|_| !in_voice_panel) {
-                            Some(r) => r.composer(),
-                            None => composer::render(app, window, cx),
-                        })
-                        .children(panels::drop_overlay(app, file_drop::Zone::Chat, app.sel.channel, cx))
-                        .children(crate::ui::forum::render(app, cx))
-                        .children(crate::ui::join_flow::nsfw_gate(app, cx))
-                        .children(crate::ui::join_flow::spoiler_gate(app, cx)),
+                    if let Some(hidden) = app.sel.channel.and_then(|id| hidden_gate::render(app, id)) {
+                        div().id("chat-column").relative().flex_1().min_w_0().flex().flex_col().child(hidden)
+                    } else {
+                        panels::track_drop(div().id("chat-column"), file_drop::Zone::Chat)
+                            .group("chat-drop")
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, window, cx| {
+                                panels::drop_ended();
+                                if a.import_dropped_themes(paths.paths(), cx) {
+                                    return;
+                                }
+                                let direct = file_drop::shift_held() || window.modifiers().shift;
+                                a.drop_files(paths.paths().to_vec(), direct, window, cx)
+                            }))
+                            .children(thread_banner::render(app, cx))
+                            .children(crate::ui::join_flow::verification_banner(app, cx))
+                            .children(phoenix_chat_ui::header::discovery_notice(app, cx))
+                            .child(
+                                crate::ui::a11y::named(div().id("chat-messages"), gpui::Role::List, || crate::t!("a11y.messages_in", name = a11y_channel()))
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .mb(z(-16.))
+                                    .on_mouse_down(gpui::MouseButton::Left, selection::on_down)
+                                    .map(|d| match app.regions.as_ref() {
+                                        Some(r) => d.child(r.messages()),
+                                        None => d
+                                            .children(message_list_parts(entity.clone(), app.lists.message_list.clone()))
+                                            .child(rows::load_when_visible(cx.entity()))
+                                            .children(scrollbar::auto_scrollbar(&app.lists.message_list, app.sel.channel.map_or(0, |c| c.0))),
+                                    })
+                                    .child(selection::listener(app.lists.message_list.clone()))
+                                    .children(panels::new_messages_bar(app, cx))
+                                    .children(panels::jump_bar(app, cx)),
+                            )
+                            .child(match app.regions.as_ref().filter(|_| !in_voice_panel) {
+                                Some(r) => r.composer(),
+                                None => composer::render(app, window, cx),
+                            })
+                            .children(panels::drop_overlay(app, file_drop::Zone::Chat, app.sel.channel, cx))
+                            .children(crate::ui::forum::render(app, cx))
+                            .children(crate::ui::join_flow::nsfw_gate(app, cx))
+                            .children(crate::ui::join_flow::spoiler_gate(app, cx))
+                    },
                 )
                 .when(search_results && !has_split, |d| d.child(div().flex_none().w(search_width)))
                 .when(show_members && !search_results, |d| match app.regions.as_ref() {

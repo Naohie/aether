@@ -199,9 +199,8 @@ impl PhoenixApp {
         if ch.guild.is_some() {
             return;
         }
-        if let Some(u) = ch.voice_users.first().copied() {
-            self.open_call_ui(u, cx);
-        }
+        let ch_id = ch.id;
+        self.start_dm_call(ch_id, cx);
     }
 
     pub fn jump_to_call(&mut self, cx: &mut Context<Self>) {

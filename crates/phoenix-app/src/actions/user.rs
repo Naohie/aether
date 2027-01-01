@@ -50,10 +50,7 @@ impl PhoenixApp {
     }
 
     pub fn open_call_ui(&mut self, user: Id, cx: &mut Context<Self>) {
-        self.open_dm_with(user, cx);
-        let ch = self.sel.channel.unwrap_or(Id(0));
-        crate::ui::modals::member::open_call(ch, user);
-        cx.notify();
+        self.open_dm_and_call(user, cx);
     }
 
     pub fn remove_profile_role(&mut self, guild: Id, user: Id, role: &crate::model::Role, cx: &mut Context<Self>) {

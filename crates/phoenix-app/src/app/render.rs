@@ -10,7 +10,7 @@ impl Render for PhoenixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         phoenix_shell_ui::frame::sync(self, window, cx);
         self.sync_referer_route();
-        let live_mode = self.prefs.local.live_wallpaper;
+        let live_mode = ui::live_wallpaper::effective_live_mode(&self.prefs.local);
         let live_reduced = self.prefs.local.reduced_motion || crate::ui::settings::effects::reduced_motion();
         self.particle_layer.update(cx, |layer, cx| layer.sync(live_mode, live_reduced, cx));
         let body = self.root_body(window, cx);
@@ -18,7 +18,10 @@ impl Render for PhoenixApp {
         let boot = ui::boot::render(self, window, cx);
         let root = div()
             .id("phoenix-root")
-            .when(ui::a11y::on(), |d| d.role(gpui::Role::Application).aria_label("Discord"));
+            .when(ui::a11y::on(), |d| d.role(gpui::Role::Application).aria_label("Discord"))
+            .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
+                a.import_dropped_themes(paths.paths(), cx);
+            }));
         let root = self
             .wire_root(root, window, cx)
             .size_full()
@@ -66,6 +69,47 @@ impl PhoenixApp {
                 *last.borrow_mut() = route;
             }
         });
+    }
+
+    pub fn import_dropped_themes(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) -> bool {
+        use phoenix_backend::types::custom_themes::{self, CustomThemeEntry};
+        let theme_paths: Vec<&std::path::PathBuf> = paths.iter().filter(|p| custom_themes::is_theme_file(p)).collect();
+        if theme_paths.is_empty() {
+            return false;
+        }
+        let mut imported_name: Option<(String, String)> = None;
+        let mut last_error: Option<String> = None;
+        for path in theme_paths {
+            match custom_themes::import_theme_file(path) {
+                Ok(CustomThemeEntry::Valid { file_name, theme, .. }) => {
+                    imported_name = Some((file_name, theme.meta.name));
+                }
+                Ok(CustomThemeEntry::Invalid { file_name, error, .. }) => {
+                    last_error = Some(format!("{file_name}: {error}"));
+                }
+                Err(e) => {
+                    last_error = Some(e);
+                }
+            }
+        }
+        if let Some((file_name, name)) = imported_name {
+            self.prefs.local.bobor.active_custom_theme = Some(file_name);
+            crate::ui::settings::sync_bobor(&self.prefs.local);
+            crate::ui::settings::local_prefs_changed(self, cx);
+            let msg = format!(
+                "{}: {name}",
+                phoenix_i18n::tr("Theme imported", "Тема импортирована")
+            );
+            self.parity_toast(msg, cx);
+        } else if let Some(err) = last_error {
+            let msg = format!(
+                "{}: {err}",
+                phoenix_i18n::tr("Theme import error", "Ошибка импорта темы")
+            );
+            self.parity_toast(msg, cx);
+        }
+        cx.notify();
+        true
     }
 }
 

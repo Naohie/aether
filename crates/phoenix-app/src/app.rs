@@ -133,6 +133,7 @@ impl PhoenixApp {
         let window_focused = window.is_window_active();
         backend.set_activity(window_focused, false);
         let prefs = ui::settings::load_prefs();
+        backend.set_show_hidden_channels(prefs.local.bobor.show_hidden_channels);
         let particle_layer = cx.new(|_| {
             ui::live_wallpaper::ParticleLayer::new(
                 prefs.local.live_wallpaper,
@@ -339,6 +340,13 @@ impl PhoenixApp {
         }
     }
 
+    pub fn is_hidden_channel(&self, id: Id) -> bool {
+        if self.nav.extras.get(&id).is_some_and(|e| e.view_denied) {
+            return true;
+        }
+        !self.backend.can_view_channel(id)
+    }
+
     pub fn select_channel(&mut self, id: Id, cx: &mut Context<Self>) {
         self.refuse_trap_in_agent_session(id);
         crate::memory::release_soon();
@@ -348,6 +356,10 @@ impl PhoenixApp {
             self.channels.insert(id, t);
         }
         let Some(ch) = self.channels.get(&id) else { return };
+        if self.is_hidden_channel(id) {
+            self.open_channel_chat(id, cx);
+            return;
+        }
         if matches!(ch.kind, ChannelKind::Voice | ChannelKind::Stage) {
             if ch.guild.is_some_and(ui::join_flow::is_lurking) {
                 self.open_channel_chat(id, cx);
@@ -364,6 +376,10 @@ impl PhoenixApp {
     }
 
     pub(crate) fn enter_voice_channel(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.is_hidden_channel(id) {
+            self.open_channel_chat(id, cx);
+            return;
+        }
         self.join_voice(Some(id), cx);
         self.open_channel_chat(id, cx);
         crate::ui::call_view::show(id);
@@ -400,13 +416,32 @@ impl PhoenixApp {
         self.refuse_trap_in_agent_session(id);
         self.remember_chat_position();
         crate::ui::discovery::close();
-        crate::ui::favorites::on_channel_opened(self, id);
-        crate::commands::state::remember_read_mark(self, id);
         if !self.channels.contains_key(&id)
             && let Some(t) = self.nav.find_thread(id).cloned()
         {
             self.channels.insert(id, t);
         }
+        if self.is_hidden_channel(id) {
+            let Some(ch) = self.channels.get(&id) else { return };
+            let guild = ch.guild;
+            if guild != self.sel.guild {
+                self.sel.guild = guild;
+                self.rebuild_sidebar();
+                self.rebuild_members();
+            }
+            if self.sel.channel != Some(id) {
+                self.chat.create_thread = None;
+            }
+            self.sel.channel = Some(id);
+            self.composing.replying_to = None;
+            self.composing.editing = None;
+            self.update_typing_label();
+            crate::ui::search::on_context_change(self, cx);
+            cx.notify();
+            return;
+        }
+        crate::ui::favorites::on_channel_opened(self, id);
+        crate::commands::state::remember_read_mark(self, id);
         let clear_unread = self.window_focused && !self.prefs.local.bobor.invisible_read;
         let Some(ch) = self.channels.get_mut(&id) else { return };
         if clear_unread {
@@ -478,6 +513,9 @@ impl PhoenixApp {
     }
 
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.sel.channel.is_some_and(|id| self.is_hidden_channel(id)) {
+            return;
+        }
         crate::history_ui::load_older(self, cx);
     }
 
