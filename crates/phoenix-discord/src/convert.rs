@@ -1297,11 +1297,70 @@ impl Adapter {
         out.push(AppEvent::GuildChannels { guild: id(g), channels: chs });
     }
 
+    fn set_status(&mut self, user: u64, st: phoenix_model::Presence) {
+        const MAX_STATUSES: usize = 2000;
+        if !self.statuses.contains_key(&user) && self.statuses.len() >= MAX_STATUSES {
+            let me = self.me.0;
+            let excess = self.statuses.len() - MAX_STATUSES + 1;
+            let offline: Vec<u64> = self
+                .statuses
+                .iter()
+                .filter(|(u, p)| **u != me && **p == phoenix_model::Presence::Offline)
+                .map(|(u, _)| *u)
+                .take(excess)
+                .collect();
+            for u in offline {
+                self.statuses.remove(&u);
+            }
+            if self.statuses.len() >= MAX_STATUSES {
+                let extra = self.statuses.len() - MAX_STATUSES + 1;
+                let any_cold: Vec<u64> = self.statuses.keys().copied().filter(|u| *u != me).take(extra).collect();
+                for u in any_cold {
+                    self.statuses.remove(&u);
+                }
+            }
+        }
+        self.statuses.insert(user, st);
+    }
+
+    pub fn prune_cold(&mut self, keep_guilds: &[api::GuildId]) {
+        const MAX_STATUSES: usize = 2000;
+        self.lists.retain(|g, _| keep_guilds.iter().any(|k| k.0 == *g));
+        self.shown.retain(|g, _| keep_guilds.iter().any(|k| k.0 == *g));
+        self.chunked.retain(|g, _| keep_guilds.iter().any(|k| k.0 == *g));
+        for (g, map) in self.lists.iter_mut() {
+            if let Some(shown_id) = self.shown.get(g) {
+                map.retain(|k, _| k == shown_id);
+                map.shrink_to_fit();
+            }
+        }
+        if self.statuses.len() > MAX_STATUSES {
+            let me = self.me.0;
+            let excess = self.statuses.len() - MAX_STATUSES;
+            let drop_ids: Vec<u64> = self.statuses.keys().copied().filter(|u| *u != me).take(excess).collect();
+            for u in drop_ids {
+                self.statuses.remove(&u);
+            }
+        }
+        self.lists.shrink_to_fit();
+        self.shown.shrink_to_fit();
+        self.chunked.shrink_to_fit();
+        self.statuses.shrink_to_fit();
+    }
+
     fn list_update(&mut self, cache: &Cache, l: &GuildMemberListUpdate, out: &mut Vec<AppEvent>) {
         let has_full_sync = l.ops.iter().any(|o| matches!(o, MemberListOp::Sync { range, .. } if range[0] == 0));
+        let shown_id = self.shown.entry(l.guild_id.0).or_insert_with(|| l.id.clone()).clone();
         let lists = self.lists.entry(l.guild_id.0).or_default();
         if !lists.contains_key(&l.id) && !has_full_sync {
             return;
+        }
+        // Only retain the active list per guild so switching channels does not accumulate stale lists.
+        if l.id != shown_id && !has_full_sync {
+            return;
+        }
+        if lists.len() > 1 || (!lists.contains_key(&l.id) && !lists.is_empty()) {
+            lists.retain(|k, _| k == &l.id || k == &shown_id);
         }
         let list = lists.entry(l.id.clone()).or_default();
         list.apply(&l.ops);
@@ -1316,8 +1375,7 @@ impl Adapter {
         if total > 0 {
             list.items.resize(total, None);
         }
-        let shown = self.shown.entry(l.guild_id.0).or_insert_with(|| l.id.clone());
-        if *shown != l.id {
+        if shown_id != l.id {
             return;
         }
         self.emit_list(cache, l.guild_id, out);
@@ -1334,6 +1392,10 @@ impl Adapter {
             return out;
         }
         let synced = self.lists.get(&g.0).is_some_and(|l| l.contains_key(&list_id));
+        if let Some(lists) = self.lists.get_mut(&g.0) {
+            lists.retain(|k, _| k == &list_id);
+            lists.shrink_to_fit();
+        }
         self.shown.insert(g.0, list_id);
         if synced {
             self.emit_list(cache, g, &mut out);
@@ -1529,7 +1591,7 @@ impl Adapter {
                     out.push(AppEvent::Users(vec![user(&u)]));
                 }
                 if p.user.id != self.me {
-                    self.statuses.insert(p.user.id.0, presence(&p.status));
+                    self.set_status(p.user.id.0, presence(&p.status));
                     phoenix_backend::mobile_status::note(p.user.id.0, &p.status, p.client_status.as_ref());
                     out.push(AppEvent::PresenceUpdate { user: id(p.user.id), presence: presence(&p.status) });
                     let activities = crate::presence_parse::parse_activities(&p.activities);
@@ -1546,7 +1608,7 @@ impl Adapter {
                         let uid = p.get("user_id").or_else(|| p.get("user").and_then(|u| u.get("id"))).and_then(snowflake_value);
                         if let Some(u) = uid.filter(|u| *u != me) {
                             let st = p.get("status").and_then(Value::as_str).unwrap_or("offline");
-                            self.statuses.insert(u, presence(st));
+                            self.set_status(u, presence(st));
                             phoenix_backend::mobile_status::note_value(u, p);
                             out.push(AppEvent::PresenceUpdate { user: Id(u), presence: presence(st) });
                             let a = p.get("activities").and_then(Value::as_array).map(|a| crate::presence_parse::parse_activities(a));
@@ -1571,7 +1633,7 @@ impl Adapter {
                     let uid = p.get("user").and_then(|u| u.get("id")).or_else(|| p.get("user_id")).and_then(snowflake_value);
                     if let Some(u) = uid.filter(|u| *u != self.me.0) {
                         let st = presence(p.get("status").and_then(Value::as_str).unwrap_or("offline"));
-                        self.statuses.insert(u, st);
+                        self.set_status(u, st);
                         phoenix_backend::mobile_status::note_value(u, p);
                         out.push(AppEvent::PresenceUpdate { user: Id(u), presence: st });
                         let a = p.get("activities").and_then(Value::as_array).map(|a| crate::presence_parse::parse_activities(a));

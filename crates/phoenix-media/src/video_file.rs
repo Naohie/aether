@@ -106,14 +106,29 @@ pub fn probe(path: &Path) -> Option<Probe> {
 }
 
 fn alpha_decoder(path: &Path) -> Option<&'static str> {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<&'static str>>>> = std::sync::OnceLock::new();
+    const MAX_SEEN: usize = 256;
+    #[derive(Default)]
+    struct SeenCache {
+        map: std::collections::HashMap<PathBuf, Option<&'static str>>,
+        order: VecDeque<PathBuf>,
+    }
+    static SEEN: std::sync::OnceLock<Mutex<SeenCache>> = std::sync::OnceLock::new();
     let seen = SEEN.get_or_init(Default::default);
-    if let Some(d) = seen.lock().ok()?.get(path) {
+    if let Some(d) = seen.lock().ok()?.map.get(path) {
         return *d;
     }
     let d = probe(path).and_then(|p| p.alpha_decoder);
-    if let Ok(mut m) = seen.lock() {
-        m.insert(path.to_path_buf(), d);
+    if let Ok(mut s) = seen.lock() {
+        let key = path.to_path_buf();
+        if !s.map.contains_key(&key) {
+            while s.map.len() >= MAX_SEEN
+                && let Some(old) = s.order.pop_front()
+            {
+                s.map.remove(&old);
+            }
+            s.order.push_back(key.clone());
+        }
+        s.map.insert(key, d);
     }
     d
 }

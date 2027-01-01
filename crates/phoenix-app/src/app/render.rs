@@ -30,7 +30,7 @@ impl Render for PhoenixApp {
             .text_color(c(Palette::TEXT_NORMAL))
             .bg(c(Palette::BG_TERTIARY))
             .children(crate::theme::client_theme::backdrop(window))
-            .children(ui::live_wallpaper::backdrop(&self.prefs.local, window))
+            .children(ui::live_wallpaper::backdrop(&self.prefs.local, window, cx))
             .child({
                 let (dx, dy) = ui::easter::shake_offset(window);
                 ui::popout_motion::base(div().size_full().relative().left(gpui::px(dx)).top(gpui::px(dy)).child(body))

@@ -167,11 +167,11 @@ pub fn login_bar(window: &gpui::Window, cx: &mut Context<PhoenixApp>) -> impl In
         .when(client_decorated(window), |d| d.child(win_buttons(cx, close_window)))
 }
 
-fn close_window(a: &mut PhoenixApp, w: &mut gpui::Window, _: &mut Context<PhoenixApp>) {
+fn close_window(a: &mut PhoenixApp, w: &mut gpui::Window, cx: &mut Context<PhoenixApp>) {
     a.persist_chat_position();
     if a.prefs.local.minimize_to_tray && crate::tray::running() && w.window_controls().minimize {
         w.minimize_window();
-    } else {
-        w.remove_window();
+    } else if !crate::shortcuts::escape::quitting() {
+        a.quit(cx);
     }
 }

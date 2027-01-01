@@ -335,7 +335,7 @@ async fn connect(inner: Arc<Inner>, token: Secret, remember: bool) -> Result<Rea
         gateway.shutdown();
         (gateway, rx) = Gateway::spawn(identify);
     }
-    let cache = Cache::default();
+    let cache = Cache::with_caps(50, 4);
 
     let ready = tokio::time::timeout(READY_TIMEOUT, async {
         while let Some(ev) = rx.recv().await {
@@ -463,6 +463,10 @@ fn start_session(
         inner.emit(e);
     }
     nav::snapshot(&session.cache, ready).into_iter().for_each(|e| inner.emit(e));
+    for g in session.cache.guilds() {
+        phoenix_model::guild_live::load(g.id.0, &g.stage_instances, &g.guild_scheduled_events, &g.activity_instances);
+    }
+    session.cache.release_guild_live_blobs(None);
     for g in &ready.guilds {
         convert::voice_flag_events(&session.cache, Some(g.id)).into_iter().for_each(|e| inner.emit(e));
     }
@@ -611,6 +615,7 @@ async fn pump(inner: Arc<Inner>, s: Arc<Session>, mut rx: UnboundedReceiver<Gate
             qos_store::save(r.user.id.0, r.qos_token.as_deref());
             let prefs = Prefs::from_ready(r);
             let data = convert::build_ready(&s.cache, r, &prefs);
+            s.cache.release_guild_live_blobs(None);
             let authors = {
                 let mut a = s.adapter.lock();
                 let authors = a.take_authors();
@@ -646,6 +651,9 @@ async fn pump(inner: Arc<Inner>, s: Arc<Session>, mut rx: UnboundedReceiver<Gate
             }
         }
         let events = s.adapter.lock().map(&s.cache, &ev);
+        if let GatewayEvent::GuildCreate(g) = &ev {
+            s.cache.release_guild_live_blobs(Some(g.id));
+        }
         if let GatewayEvent::MessageCreate(m) = &ev {
             ensure_message_authors(&inner, &s, std::slice::from_ref(&**m));
         }
@@ -2201,6 +2209,16 @@ impl Backend for DiscordBackend {
                 }
             }
         })
+    }
+    fn prune_cold_caches(&self, keep_guilds: &[Id]) {
+        let Some(s) = self.inner.session.lock().clone() else { return };
+        let gids: Vec<api::GuildId> = keep_guilds.iter().copied().map(sf).collect();
+        s.cache.prune_cold(&gids, 2000, 2000);
+        s.adapter.lock().prune_cold(&gids);
+    }
+    fn cache_diag(&self) -> (usize, usize, usize) {
+        let Some(s) = self.inner.session.lock().clone() else { return (0, 0, 0) };
+        s.cache.stats()
     }
 }
 

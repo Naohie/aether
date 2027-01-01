@@ -31,6 +31,7 @@ struct Inner {
     state: RwLock<State>,
     version: AtomicU64,
     message_cap: usize,
+    channel_cap: usize,
 }
 
 #[derive(Clone)]
@@ -50,25 +51,145 @@ impl std::fmt::Debug for Cache {
     }
 }
 
-fn trim_message_channels(messages: &mut HashMap<ChannelId, VecDeque<Arc<Message>>>, keep: ChannelId) {
-    if messages.len() <= MESSAGE_CHANNEL_CAP {
-        return;
-    }
-    let oldest = messages.iter().filter(|(c, _)| **c != keep).min_by_key(|(_, q)| q.back().map(|m| m.id)).map(|(c, _)| *c);
-    if let Some(c) = oldest {
-        messages.remove(&c);
+fn trim_message_channels(messages: &mut HashMap<ChannelId, VecDeque<Arc<Message>>>, keep: ChannelId, channel_cap: usize) {
+    while messages.len() > channel_cap {
+        let Some(oldest) = messages.iter().filter(|(c, _)| **c != keep).min_by_key(|(_, q)| q.back().map(|m| m.id)).map(|(c, _)| *c) else {
+            break;
+        };
+        messages.remove(&oldest);
     }
 }
 
 impl Cache {
     pub fn new(message_cap: usize) -> Self {
+        Self::with_caps(message_cap, MESSAGE_CHANNEL_CAP)
+    }
+
+    pub fn with_caps(message_cap: usize, channel_cap: usize) -> Self {
         Self {
-            inner: Arc::new(Inner { state: RwLock::new(State::default()), version: AtomicU64::new(0), message_cap: message_cap.max(1) }),
+            inner: Arc::new(Inner {
+                state: RwLock::new(State::default()),
+                version: AtomicU64::new(0),
+                message_cap: message_cap.max(1),
+                channel_cap: channel_cap.max(1),
+            }),
         }
     }
 
     pub fn version(&self) -> u64 {
         self.inner.version.load(Ordering::Acquire)
+    }
+
+    pub fn stats(&self) -> (usize, usize, usize) {
+        let s = self.inner.state.read();
+        let msgs: usize = s.messages.values().map(VecDeque::len).sum();
+        (s.users.len(), s.members.len(), msgs)
+    }
+
+    pub fn release_guild_live_blobs(&self, guild: Option<GuildId>) {
+        let mut s = self.inner.state.write();
+        let clear = |g: &mut Arc<Guild>| {
+            if g.stage_instances.capacity() > 0
+                || g.guild_scheduled_events.capacity() > 0
+                || g.activity_instances.capacity() > 0
+            {
+                let mut_g = Arc::make_mut(g);
+                mut_g.stage_instances = Vec::new();
+                mut_g.guild_scheduled_events = Vec::new();
+                mut_g.activity_instances = Vec::new();
+            }
+        };
+        match guild {
+            Some(id) => {
+                if let Some(g) = s.guilds.get_mut(&id) {
+                    clear(g);
+                }
+            }
+            None => {
+                for g in s.guilds.values_mut() {
+                    clear(g);
+                }
+            }
+        }
+    }
+
+    pub fn prune_cold(&self, keep_guilds: &[GuildId], max_users: usize, max_members: usize) {
+        let mut s = self.inner.state.write();
+        let me_id = s.me.as_ref().map(|u| u.id);
+        let mut pinned_users: std::collections::HashSet<UserId> = std::collections::HashSet::new();
+        if let Some(me) = me_id {
+            pinned_users.insert(me);
+        }
+        for (&uid, rel) in &s.relationships {
+            pinned_users.insert(uid);
+            if let Some(id) = rel.user_id {
+                pinned_users.insert(id);
+            }
+            if let Some(u) = &rel.user {
+                pinned_users.insert(u.id);
+            }
+        }
+        for &cid in &s.private_channels {
+            if let Some(ch) = s.channels.get(&cid) {
+                for u in &ch.recipients {
+                    pinned_users.insert(u.id);
+                }
+                for &uid in &ch.recipient_ids {
+                    pinned_users.insert(uid);
+                }
+            }
+        }
+        for (_, uid) in s.voice_states.keys() {
+            pinned_users.insert(*uid);
+        }
+        for q in s.messages.values() {
+            for m in q {
+                pinned_users.insert(m.author.id);
+            }
+        }
+
+        if s.members.len() > max_members {
+            let voice_keys: std::collections::HashSet<(GuildId, UserId)> = s
+                .voice_states
+                .keys()
+                .filter_map(|(g, u)| g.map(|gid| (gid, *u)))
+                .collect();
+            let mut excess = s.members.len() - max_members;
+            let drop_keys: Vec<(GuildId, UserId)> = s
+                .members
+                .keys()
+                .copied()
+                .filter(|(g, u)| Some(*u) != me_id && !keep_guilds.contains(g) && !voice_keys.contains(&(*g, *u)))
+                .take(excess)
+                .collect();
+            for k in drop_keys {
+                if s.members.remove(&k).is_some() {
+                    excess -= 1;
+                }
+            }
+            let _ = excess;
+            s.members.shrink_to_fit();
+        }
+
+        // Keep user entries for all remaining cached members.
+        for (_, uid) in s.members.keys() {
+            pinned_users.insert(*uid);
+        }
+
+        if s.users.len() > max_users {
+            let excess = s.users.len() - max_users;
+            let drop_users: Vec<UserId> = s
+                .users
+                .keys()
+                .copied()
+                .filter(|u| !pinned_users.contains(u))
+                .take(excess)
+                .collect();
+            for u in drop_users {
+                s.users.remove(&u);
+            }
+            s.users.shrink_to_fit();
+        }
     }
 
     fn bump(&self) {
@@ -245,6 +366,7 @@ impl Cache {
 
     pub fn insert_messages(&self, channel: ChannelId, msgs: impl IntoIterator<Item = Message>) {
         let cap = self.inner.message_cap;
+        let ch_cap = self.inner.channel_cap;
         let mut s = self.inner.state.write();
         let q = s.messages.entry(channel).or_default();
         for m in msgs {
@@ -253,7 +375,23 @@ impl Cache {
         while q.len() > cap {
             q.pop_front();
         }
-        trim_message_channels(&mut s.messages, channel);
+        trim_message_channels(&mut s.messages, channel, ch_cap);
+        drop(s);
+        self.bump();
+    }
+
+    pub fn insert_shared_messages(&self, channel: ChannelId, msgs: &[Arc<Message>]) {
+        let cap = self.inner.message_cap;
+        let ch_cap = self.inner.channel_cap;
+        let mut s = self.inner.state.write();
+        let q = s.messages.entry(channel).or_default();
+        for m in msgs {
+            upsert_message(q, m.clone());
+        }
+        while q.len() > cap {
+            q.pop_front();
+        }
+        trim_message_channels(&mut s.messages, channel, ch_cap);
         drop(s);
         self.bump();
     }
@@ -268,6 +406,7 @@ impl Cache {
 
     fn apply_inner(&self, ev: &GatewayEvent) -> bool {
         let cap = self.inner.message_cap;
+        let ch_cap = self.inner.channel_cap;
         let mut s = self.inner.state.write();
         match ev {
             GatewayEvent::Ready(r) => {
@@ -283,7 +422,7 @@ impl Cache {
                     if let Some(ms) = r.merged_members.get(i) {
                         for m in ms {
                             let uid = m.user_id().unwrap_or(me.id);
-                            s.members.insert((g.id, uid), Arc::new(m.clone()));
+                            upsert_member(&mut s, g.id, uid, m.clone());
                         }
                     }
                 }
@@ -371,10 +510,7 @@ impl Cache {
             }
             GatewayEvent::GuildMemberAdd(m) | GatewayEvent::GuildMemberUpdate(m) => {
                 let (Some(gid), Some(uid)) = (m.guild_id, m.user_id()) else { return false };
-                if let Some(u) = &m.user {
-                    s.users.insert(u.id, Arc::new(u.clone()));
-                }
-                s.members.insert((gid, uid), Arc::new((**m).clone()));
+                let _ = upsert_member(&mut s, gid, uid, (**m).clone());
             }
             GatewayEvent::GuildMemberRemove(r) => {
                 s.members.remove(&(r.guild_id, r.user.id));
@@ -382,10 +518,7 @@ impl Cache {
             GatewayEvent::GuildMembersChunk(c) => {
                 for m in &c.members {
                     if let Some(uid) = m.user_id() {
-                        if let Some(u) = &m.user {
-                            s.users.insert(u.id, Arc::new(u.clone()));
-                        }
-                        s.members.insert((c.guild_id, uid), Arc::new(m.clone()));
+                        let _ = upsert_member(&mut s, c.guild_id, uid, m.clone());
                     }
                 }
             }
@@ -402,16 +535,7 @@ impl Cache {
                         if let MemberListItem::Member(m) = it
                             && let Some(uid) = m.member.user_id()
                         {
-                            if let Some(u) = &m.member.user
-                                && s.users.get(&u.id).is_none_or(|o| **o != *u)
-                            {
-                                s.users.insert(u.id, Arc::new(u.clone()));
-                                changed = true;
-                            }
-                            if s.members.get(&(l.guild_id, uid)).is_none_or(|o| **o != m.member) {
-                                s.members.insert((l.guild_id, uid), Arc::new(m.member.clone()));
-                                changed = true;
-                            }
+                            changed |= upsert_member(&mut s, l.guild_id, uid, m.member.clone());
                         }
                     }
                 }
@@ -513,11 +637,7 @@ impl Cache {
                     s.users.insert(m.author.id, Arc::new(m.author.clone()));
                 }
                 if let (Some(g), Some(member), None) = (m.guild_id, &m.member, m.webhook_id) {
-                    let mut member = member.clone();
-                    if member.user.is_none() {
-                        member.user = Some(m.author.clone());
-                    }
-                    s.members.insert((g, m.author.id), Arc::new(member));
+                    let _ = upsert_member(&mut s, g, m.author.id, member.clone());
                 }
                 if let Some(c) = s.channels.get_mut(&m.channel_id) {
                     Arc::make_mut(c).last_message_id = Some(m.id);
@@ -533,7 +653,7 @@ impl Cache {
                 while q.len() > cap {
                     q.pop_front();
                 }
-                trim_message_channels(&mut s.messages, channel);
+                trim_message_channels(&mut s.messages, channel, ch_cap);
             }
             GatewayEvent::MessageUpdate(v) => {
                 let (Some(cid), Some(mid)) = (snowflake_field(v, "channel_id"), snowflake_field(v, "id")) else { return false };
@@ -663,6 +783,22 @@ fn upsert_message(q: &mut VecDeque<Arc<Message>>, m: Arc<Message>) {
     }
 }
 
+fn upsert_member(s: &mut State, gid: GuildId, uid: UserId, mut m: Member) -> bool {
+    let mut changed = false;
+    if let Some(u) = m.user.take()
+        && s.users.get(&u.id).is_none_or(|o| **o != u)
+    {
+        s.users.insert(u.id, Arc::new(u));
+        changed = true;
+    }
+    m.user_id_field = Some(uid);
+    if s.members.get(&(gid, uid)).is_none_or(|o| **o != m) {
+        s.members.insert((gid, uid), Arc::new(m));
+        changed = true;
+    }
+    changed
+}
+
 fn insert_guild(s: &mut State, mut g: Guild) {
     let id = g.id;
     let channels = std::mem::take(&mut g.channels);
@@ -690,10 +826,7 @@ fn insert_guild(s: &mut State, mut g: Guild) {
     s.guild_channels.insert(id, ids);
     for m in members {
         if let Some(uid) = m.user_id() {
-            if let Some(u) = &m.user {
-                s.users.insert(u.id, Arc::new(u.clone()));
-            }
-            s.members.insert((id, uid), Arc::new(m));
+            let _ = upsert_member(s, id, uid, m);
         }
     }
     if !s.guild_order.contains(&id) {
@@ -793,5 +926,98 @@ mod tests {
         assert!(!cache.apply(&parse_dispatch("GUILD_MEMBER_LIST_UPDATE", list)));
         assert!(cache.member(Snowflake(300000000000000001), Snowflake(901)).is_some());
         assert_eq!(cache.version(), v);
+    }
+
+    #[test]
+    fn member_storage_strips_duplicate_user_and_preserves_user_id() {
+        let cache = Cache::default();
+        cache.apply(&parse_dispatch("READY", &fixture("ready_user.json")));
+        let list = r#"{"guild_id":"300000000000000001","id":"everyone","groups":[{"id":"online","count":1}],"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"902","username":"cat"},"roles":["5"],"presence":{"status":"online"}}}]}]}"#;
+        assert!(cache.apply(&parse_dispatch("GUILD_MEMBER_LIST_UPDATE", list)));
+        let mem = cache.member(Snowflake(300000000000000001), Snowflake(902)).unwrap();
+        assert!(mem.user.is_none(), "member must not retain duplicate User");
+        assert_eq!(mem.user_id(), Some(Snowflake(902)));
+        assert_eq!(cache.user(Snowflake(902)).unwrap().username, "cat");
+    }
+
+    #[test]
+    fn with_caps_and_insert_shared_messages_reuse_arc_pointers() {
+        let cache = Cache::with_caps(5, 2);
+        let mk_msg = |cid: u64, mid: u64| {
+            Arc::new(serde_json::from_value::<Message>(serde_json::json!({
+                "id": mid.to_string(),
+                "channel_id": cid.to_string(),
+                "author": { "id": "42", "username": "u" },
+                "content": "hi",
+                "timestamp": "2027-01-01T00:00:00Z",
+                "tts": false,
+                "mention_everyone": false,
+                "mentions": [],
+                "mention_roles": [],
+                "attachments": [],
+                "embeds": [],
+                "pinned": false,
+                "type": 0
+            })).unwrap())
+        };
+        let m1 = mk_msg(10, 100);
+        cache.insert_shared_messages(Snowflake(10), &[m1.clone()]);
+        let stored = cache.message(Snowflake(10), Snowflake(100)).unwrap();
+        assert!(Arc::ptr_eq(&m1, &stored));
+
+        cache.insert_shared_messages(Snowflake(20), &[mk_msg(20, 200)]);
+        cache.insert_shared_messages(Snowflake(30), &[mk_msg(30, 300)]);
+        let (_, _, total_msgs) = cache.stats();
+        assert_eq!(total_msgs, 2, "channel_cap=2 must trim oldest channel");
+        assert!(cache.message(Snowflake(10), Snowflake(100)).is_none());
+    }
+
+    #[test]
+    fn release_guild_live_blobs_frees_json_vecs() {
+        let cache = Cache::default();
+        let ev = parse_dispatch("READY", &fixture("ready_user.json"));
+        cache.apply(&ev);
+        let gid = Snowflake(300000000000000001);
+        cache.inner.state.write().guilds.get_mut(&gid).map(|g| {
+            let mg = Arc::make_mut(g);
+            mg.stage_instances.push(serde_json::json!({"id":"1"}));
+            mg.guild_scheduled_events.push(serde_json::json!({"id":"2"}));
+            mg.activity_instances.push(serde_json::json!({"id":"3"}));
+        });
+        cache.release_guild_live_blobs(Some(gid));
+        let g = cache.guild(gid).unwrap();
+        assert_eq!(g.stage_instances.capacity(), 0);
+        assert_eq!(g.guild_scheduled_events.capacity(), 0);
+        assert_eq!(g.activity_instances.capacity(), 0);
+    }
+
+    #[test]
+    fn prune_cold_always_preserves_self_member_permissions_and_friends() {
+        let cache = Cache::default();
+        cache.apply(&parse_dispatch("READY", &fixture("ready_user.json")));
+        let me_id = cache.current_user().unwrap().id;
+        let cold_guild = Snowflake(777);
+        cache.apply(&parse_dispatch("GUILD_CREATE", &serde_json::json!({
+            "id": cold_guild.0.to_string(),
+            "properties": { "id": cold_guild.0.to_string(), "name": "Cold" },
+            "roles": [{ "id": cold_guild.0.to_string(), "name": "@everyone", "permissions": "0", "position": 0 }],
+            "channels": [],
+            "threads": [],
+            "members": [
+                { "user": { "id": me_id.0.to_string(), "username": "me" }, "roles": [] },
+                { "user": { "id": "5001", "username": "stranger1" }, "roles": [] },
+                { "user": { "id": "5002", "username": "stranger2" }, "roles": [] }
+            ],
+            "emojis": [], "stickers": [], "guild_scheduled_events": [], "stage_instances": []
+        }).to_string()));
+        cache.apply(&parse_dispatch("RELATIONSHIP_ADD", &serde_json::json!({
+            "id": "5002",
+            "type": 1,
+            "user": { "id": "5002", "username": "friend" }
+        }).to_string()));
+        cache.prune_cold(&[], 1, 1);
+        assert!(cache.member(cold_guild, me_id).is_some(), "self member must always remain");
+        assert!(cache.user(Snowflake(5002)).is_some(), "friend user must always remain");
+        assert!(cache.member(cold_guild, Snowflake(5001)).is_none(), "cold stranger member pruned");
     }
 }

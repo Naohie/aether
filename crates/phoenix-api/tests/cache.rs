@@ -201,7 +201,7 @@ fn passive_update_v2_moves_unreads_voice_and_members() {
     let vs = cache.voice_states(Some(g));
     assert_eq!(vs.len(), 1);
     assert!(vs[0].self_mute && vs[0].channel_id == Some(Snowflake(400000000000000003)));
-    assert_eq!(cache.member(g, u).unwrap().user.as_ref().unwrap().username, "zed");
+    assert_eq!(cache.member(g, u).unwrap().user_id(), Some(u));
     assert_eq!(cache.user(u).unwrap().username, "zed");
     assert!(!cache.apply(&evs[1]));
 

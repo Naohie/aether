@@ -151,13 +151,22 @@ pub fn open_main_window(backend: Arc<dyn backend::Backend>, cx: &mut App) -> Opt
         let weak = view.downgrade();
         window.on_window_should_close(cx, move |w, cx| {
             if let Some(view) = weak.upgrade() {
-                view.update(cx, |app, _| app.persist_chat_position());
+                let hide = tray::running() && w.window_controls().minimize && view.read(cx).prefs.local.minimize_to_tray;
+                if hide {
+                    view.update(cx, |app, _| app.persist_chat_position());
+                    w.minimize_window();
+                    return false;
+                }
+                if !crate::shortcuts::escape::quitting() {
+                    view.update(cx, |app, cx| app.quit(cx));
+                    return false;
+                }
+                return true;
             }
-            let hide = tray::running() && w.window_controls().minimize && weak.upgrade().is_some_and(|v| v.read(cx).prefs.local.minimize_to_tray);
-            if hide {
-                w.minimize_window();
+            if !crate::shortcuts::escape::quitting() {
+                crate::shortcuts::escape::quit_app(cx);
             }
-            !hide
+            true
         });
         view.read(cx).focus.clone().focus(window, cx);
         cx.new(|cx| Root::new(view, window, cx))

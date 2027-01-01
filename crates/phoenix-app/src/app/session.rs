@@ -96,6 +96,7 @@ impl PhoenixApp {
         self.presences.clear();
         self.messages.clear();
         self.sel.guild = None;
+        self.recent_guilds.clear();
         self.chat.create_thread = None;
         self.sel.channel = None;
         self.sel.last_channel.clear();

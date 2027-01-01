@@ -4,11 +4,55 @@ use std::sync::{LazyLock, Mutex};
 use phoenix_api::gateway::events::GatewayEvent;
 use serde_json::Value;
 
+const MAX_ENTRIES: usize = 512;
+
 #[derive(Default)]
 struct Store {
     start: HashMap<u64, i64>,
+    start_order: std::collections::VecDeque<u64>,
     status: HashMap<u64, String>,
+    status_order: std::collections::VecDeque<u64>,
     requested: HashSet<u64>,
+    requested_order: std::collections::VecDeque<u64>,
+}
+
+impl Store {
+    fn insert_start(&mut self, ch: u64, ts: i64) {
+        if !self.start.contains_key(&ch) {
+            while self.start.len() >= MAX_ENTRIES
+                && let Some(old) = self.start_order.pop_front()
+            {
+                self.start.remove(&old);
+            }
+            self.start_order.push_back(ch);
+        }
+        self.start.insert(ch, ts);
+    }
+
+    fn insert_status(&mut self, ch: u64, val: String) {
+        if !self.status.contains_key(&ch) {
+            while self.status.len() >= MAX_ENTRIES
+                && let Some(old) = self.status_order.pop_front()
+            {
+                self.status.remove(&old);
+            }
+            self.status_order.push_back(ch);
+        }
+        self.status.insert(ch, val);
+    }
+
+    fn insert_requested(&mut self, guild: u64) -> bool {
+        if self.requested.contains(&guild) {
+            return false;
+        }
+        while self.requested.len() >= MAX_ENTRIES
+            && let Some(old) = self.requested_order.pop_front()
+        {
+            self.requested.remove(&old);
+        }
+        self.requested_order.push_back(guild);
+        self.requested.insert(guild)
+    }
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(Default::default);
@@ -17,8 +61,7 @@ pub fn request(guild: u64) -> Option<(u8, Value)> {
     STORE
         .lock()
         .ok()?
-        .requested
-        .insert(guild)
+        .insert_requested(guild)
         .then(|| (43, serde_json::json!({ "guild_id": guild.to_string(), "fields": ["status", "voice_start_time"] })))
 }
 
@@ -28,8 +71,10 @@ fn id(v: &Value) -> Option<u64> {
 
 fn set_status(s: &mut Store, channel: u64, v: &Value) {
     match v.get("status").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-        Some(t) => s.status.insert(channel, t.to_owned()),
-        None => s.status.remove(&channel),
+        Some(t) => s.insert_status(channel, t.to_owned()),
+        None => {
+            s.status.remove(&channel);
+        }
     };
 }
 
@@ -45,8 +90,10 @@ pub fn apply(name: &str, data: &Value) -> bool {
                 if let Some(i) = id(c) {
                     set_status(&mut s, i, c);
                     match ts(c) {
-                        Some(t) => s.start.insert(i, t),
-                        None => s.start.remove(&i),
+                        Some(t) => s.insert_start(i, t),
+                        None => {
+                            s.start.remove(&i);
+                        }
                     };
                 }
             }
@@ -60,8 +107,10 @@ pub fn apply(name: &str, data: &Value) -> bool {
         "VOICE_CHANNEL_START_TIME_UPDATE" => {
             let Some(i) = id(data) else { return false };
             match ts(data) {
-                Some(t) => s.start.insert(i, t),
-                None => s.start.remove(&i),
+                Some(t) => s.insert_start(i, t),
+                None => {
+                    s.start.remove(&i);
+                }
             };
             true
         }
@@ -87,8 +136,10 @@ pub fn status(channel: u64) -> Option<String> {
 pub fn set_channel_status(channel: u64, status: Option<&str>) {
     if let Ok(mut s) = STORE.lock() {
         match status.filter(|t| !t.is_empty()) {
-            Some(t) => s.status.insert(channel, t.to_owned()),
-            None => s.status.remove(&channel),
+            Some(t) => s.insert_status(channel, t.to_owned()),
+            None => {
+                s.status.remove(&channel);
+            }
         };
     }
 }
@@ -112,8 +163,10 @@ pub fn ticking() -> bool {
 pub fn set(channel: u64, start: Option<i64>) {
     if let Ok(mut s) = STORE.lock() {
         match start {
-            Some(t) => s.start.insert(channel, t),
-            None => s.start.remove(&channel),
+            Some(t) => s.insert_start(channel, t),
+            None => {
+                s.start.remove(&channel);
+            }
         };
     }
 }

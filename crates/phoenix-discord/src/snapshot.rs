@@ -325,7 +325,7 @@ fn load(fresh: bool, hint_tx: mpsc::Sender<Option<ResumeState>>) -> Option<Loade
     let GatewayEvent::Ready(ready) = parse_dispatch("READY", &raw) else { return None };
     phoenix_base::perf::span("snapshot_parsed", t0);
     drop(raw);
-    let cache = Cache::default();
+    let cache = Cache::with_caps(50, 4);
     let ev = GatewayEvent::Ready(ready);
     cache.apply(&ev);
     let GatewayEvent::Ready(ready) = ev else { return None };

@@ -795,6 +795,10 @@ pub trait Backend: Send + Sync + 'static {
     fn stream_preview(&self, _stream_key: String) -> BoxFuture<Option<String>> {
         Box::pin(async { Ok(None) })
     }
+    fn prune_cold_caches(&self, _keep_guilds: &[Id]) {}
+    fn cache_diag(&self) -> (usize, usize, usize) {
+        (0, 0, 0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

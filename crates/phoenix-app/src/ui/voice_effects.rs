@@ -53,11 +53,55 @@ pub fn emoji_url(e: &Effect) -> Option<String> {
     e.emoji_name.as_ref().and_then(|n| crate::media::emoji::twemoji_url(n.as_ref())).map(|u| u.to_string())
 }
 
+const MAX_EMOJI_ENTRIES: usize = 32;
+const MAX_EMOJI_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct EmojiCache {
+    map: HashMap<String, Vec<u8>>,
+    order: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+impl EmojiCache {
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.bytes = 0;
+        self.map.shrink_to_fit();
+        self.order.shrink_to_fit();
+    }
+
+    fn insert(&mut self, key: String, val: Vec<u8>) {
+        let len = val.len();
+        if len > MAX_EMOJI_BYTES {
+            return;
+        }
+        if let Some(old) = self.map.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.len());
+            self.order.retain(|k| k != &key);
+        }
+        while (self.map.len() >= MAX_EMOJI_ENTRIES || self.bytes.saturating_add(len) > MAX_EMOJI_BYTES)
+            && let Some(evicted) = self.order.pop_front()
+        {
+            if let Some(old) = self.map.remove(&evicted) {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        self.bytes = self.bytes.saturating_add(len);
+        self.order.push_back(key.clone());
+        self.map.insert(key, val);
+    }
+}
+
+fn emoji_cache() -> &'static Mutex<EmojiCache> {
+    static EMOJI_CACHE: OnceLock<Mutex<EmojiCache>> = OnceLock::new();
+    EMOJI_CACHE.get_or_init(Default::default)
+}
+
 fn fetch(url: &str) -> Option<Vec<u8>> {
-    static EMOJI_CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
-    let cache = EMOJI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(bytes) = guard.get(url)
+    if let Ok(guard) = emoji_cache().lock()
+        && let Some(bytes) = guard.map.get(url)
     {
         return Some(bytes.clone());
     }
@@ -65,10 +109,7 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
         return None;
     }
     let bytes = phoenix_base::net::get(url, Some(Duration::from_secs(15)))?;
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 32 {
-            guard.clear();
-        }
+    if let Ok(mut guard) = emoji_cache().lock() {
         guard.insert(url.to_owned(), bytes.clone());
     }
     Some(bytes)
@@ -148,6 +189,9 @@ pub fn start(app: &PhoenixApp, e: &Effect, cx: &mut Context<PhoenixApp>) {
 
 pub fn clear() {
     ACTIVE.with(|a| a.borrow_mut().clear());
+    if let Ok(mut g) = emoji_cache().lock() {
+        g.clear();
+    }
 }
 
 pub fn has_effects() -> bool {

@@ -111,6 +111,20 @@ pub fn put(channel: u64, msgs: &[api::Message]) {
     put_with(channel, msgs, true);
 }
 
+pub fn put_shared(channel: u64, msgs: Vec<Arc<api::Message>>) {
+    put_shared_with(channel, msgs, true);
+}
+
+pub fn put_shared_with(channel: u64, msgs: Vec<Arc<api::Message>>, fresh: bool) {
+    let json = serde_json::to_vec(&msgs).ok();
+    insert(channel, msgs, fresh);
+    if let Some(json) = json
+        && let Some(tx) = writer_tx()
+    {
+        let _ = tx.send((channel, json));
+    }
+}
+
 fn writer_tx() -> Option<&'static std::sync::mpsc::Sender<(u64, Vec<u8>)>> {
     use std::sync::{OnceLock, mpsc};
     use std::time::Duration;

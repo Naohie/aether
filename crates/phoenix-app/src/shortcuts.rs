@@ -302,7 +302,7 @@ pub fn handlers(app: &PhoenixApp, root: Stateful<gpui::Div>, window: &gpui::Wind
                 }
             }
             if is_main_window(window)
-                && ks.key == "c"
+                && (ks.key == "c" || ks.key == "с")
                 && (ks.modifiers.control || ks.modifiers.platform)
                 && !ks.modifiers.shift
                 && !ks.modifiers.alt

@@ -445,7 +445,7 @@ impl Default for LocalPrefs {
             reduced_motion: false,
             animate_emoji: true,
             saturation: 100,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             beta_channel: false,
             live_wallpaper: LiveWallpaperMode::Off,
             wallpaper_image: None,
@@ -468,6 +468,7 @@ fn config_path() -> Option<PathBuf> {
 
 pub const PROTECTED_WRITES: &str = "protected-writes";
 pub const MCP_AUTOMATION: &str = "mcp-automation";
+const CLOSE_TO_TRAY_V2: &str = "close-to-tray-v2";
 
 impl LocalPrefs {
     pub fn mcp_automation(&self) -> bool {
@@ -492,6 +493,20 @@ impl LocalPrefs {
         let d = Self::default();
         let f = |k: &str| v.get(k).and_then(Value::as_f64);
         let b = |k: &str, def: bool| v.get(k).and_then(Value::as_bool).unwrap_or(def);
+        let mut ui: std::collections::BTreeMap<String, u64> = v
+            .get("ui")
+            .and_then(Value::as_object)
+            .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect())
+            .unwrap_or_default();
+        // v0.1.4/v0.1.5 defaulted minimize_to_tray to true; reset that implicit default once.
+        let minimize_to_tray = if ui.contains_key(CLOSE_TO_TRAY_V2) {
+            b("minimize_to_tray", d.minimize_to_tray)
+        } else {
+            if v.get("minimize_to_tray").and_then(Value::as_bool) == Some(true) {
+                ui.insert(CLOSE_TO_TRAY_V2.to_owned(), 1);
+            }
+            false
+        };
         Self {
             clips_directory: v.get("clips_directory").and_then(Value::as_str).map(PathBuf::from).filter(|p| p.is_absolute()),
             font_size: f("font_size").map(|x| (x as f32).clamp(12., 24.)).unwrap_or(d.font_size),
@@ -501,17 +516,13 @@ impl LocalPrefs {
             reduced_motion: b("reduced_motion", d.reduced_motion),
             animate_emoji: b("animate_emoji", d.animate_emoji),
             saturation: f("saturation").map(|x| (x as u32).min(100)).unwrap_or(d.saturation),
-            minimize_to_tray: b("minimize_to_tray", d.minimize_to_tray),
+            minimize_to_tray,
             beta_channel: b("beta_channel", d.beta_channel),
             live_wallpaper: v.get("live_wallpaper").and_then(Value::as_str).map(LiveWallpaperMode::from_str).unwrap_or(d.live_wallpaper),
             wallpaper_image: v.get("wallpaper_image").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
             wallpaper_opacity: f("wallpaper_opacity").map(|x| (x as f32).clamp(0.10, 1.00)).unwrap_or(d.wallpaper_opacity),
             bobor: v.get("bobor").map(BoborPrefs::from_json).unwrap_or(d.bobor),
-            ui: v
-                .get("ui")
-                .and_then(Value::as_object)
-                .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect())
-                .unwrap_or_default(),
+            ui,
             registered_games: strings(v, "registered_games"),
             trusted_domains: strings(v, "trusted_domains"),
             trusted_protocols: strings(v, "trusted_protocols"),
@@ -524,6 +535,10 @@ impl LocalPrefs {
         }
     }
     pub fn to_json(&self) -> Value {
+        let mut ui = self.ui.clone();
+        if self.minimize_to_tray {
+            ui.insert(CLOSE_TO_TRAY_V2.to_owned(), 1);
+        }
         json!({
             "clips_directory": self.clips_directory,
             "font_size": self.font_size,
@@ -539,7 +554,7 @@ impl LocalPrefs {
             "wallpaper_image": self.wallpaper_image,
             "wallpaper_opacity": self.wallpaper_opacity,
             "bobor": self.bobor.to_json(),
-            "ui": self.ui,
+            "ui": ui,
             "registered_games": self.registered_games,
             "trusted_domains": self.trusted_domains,
             "trusted_protocols": self.trusted_protocols,
@@ -767,5 +782,25 @@ mod mcp_tests {
         assert_eq!(AetherMotionStyle::from_str("none"), AetherMotionStyle::Off);
         assert_eq!(AetherMotionSpeed::from_str("slow"), AetherMotionSpeed::Relaxed);
         assert_eq!(AetherMotionSpeed::from_str("fast"), AetherMotionSpeed::Snappy);
+    }
+
+    #[test]
+    fn close_to_tray_defaults_false_and_migrates_legacy_once() {
+        assert!(!LocalPrefs::default().minimize_to_tray);
+        assert!(!LocalPrefs::from_json(&serde_json::json!({})).minimize_to_tray);
+
+        let migrated = LocalPrefs::from_json(&serde_json::json!({ "minimize_to_tray": true }));
+        assert!(!migrated.minimize_to_tray);
+        assert_eq!(migrated.ui.get(CLOSE_TO_TRAY_V2), Some(&1));
+
+        let opted_in = LocalPrefs::from_json(&serde_json::json!({
+            "minimize_to_tray": true,
+            "ui": { "close-to-tray-v2": 1 }
+        }));
+        assert!(opted_in.minimize_to_tray);
+
+        let rt = LocalPrefs::from_json(&LocalPrefs { minimize_to_tray: true, ..Default::default() }.to_json());
+        assert!(rt.minimize_to_tray);
+        assert_eq!(rt.ui.get(CLOSE_TO_TRAY_V2), Some(&1));
     }
 }

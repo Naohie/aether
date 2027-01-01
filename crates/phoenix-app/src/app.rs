@@ -106,6 +106,7 @@ pub struct PhoenixApp {
     pub chat: crate::ui::chat::ChatState,
     pub parity: crate::commands::ParityUi,
     pub view: phoenix_backend::state::view::ViewSlice,
+    pub(crate) recent_guilds: std::collections::VecDeque<Id>,
     pub(crate) regions: Option<ui::region::Regions>,
     pub(crate) particle_layer: Entity<ui::live_wallpaper::ParticleLayer>,
     _subs: Vec<Subscription>,
@@ -186,6 +187,7 @@ impl PhoenixApp {
             chat: Default::default(),
             parity: Default::default(),
             view: phoenix_backend::state::view::ViewSlice::new(utc_offset),
+            recent_guilds: std::collections::VecDeque::new(),
             settings: None,
             prefs,
             login_ui: Default::default(),
@@ -295,6 +297,13 @@ impl PhoenixApp {
         crate::ui::discovery::close();
         crate::memory::release_soon();
         self.sel.guild = guild;
+        if let Some(g) = guild {
+            self.recent_guilds.retain(|x| *x != g);
+            self.recent_guilds.push_back(g);
+            while self.recent_guilds.len() > 3 {
+                self.recent_guilds.pop_front();
+            }
+        }
         self.side.favorites_view = false;
         self.rebuild_sidebar();
         self.rebuild_members();
@@ -312,6 +321,91 @@ impl PhoenixApp {
             self.save_nav_prefs();
         }
         cx.notify();
+    }
+
+    pub(crate) fn prune_cold_state(&mut self) {
+        use std::collections::HashSet;
+        const MAX_UI_USERS: usize = 2000;
+        const MAX_UI_PRESENCES: usize = 2000;
+
+        let mut keep_guilds: HashSet<Id> = self.recent_guilds.iter().copied().collect();
+        if let Some(g) = self.sel.guild {
+            keep_guilds.insert(g);
+        }
+        if let Some(g) = self.vc.voice_channel.and_then(|c| self.channels.get(&c)).and_then(|c| c.guild) {
+            keep_guilds.insert(g);
+        }
+        if let Some(g) = self.sel.channel.and_then(|c| self.channels.get(&c)).and_then(|c| c.guild) {
+            keep_guilds.insert(g);
+        }
+
+        let mut keep_users: HashSet<Id> = HashSet::new();
+        keep_users.insert(self.me.id);
+        for r in &self.nav.relationships {
+            keep_users.insert(r.user);
+        }
+        for &dm in &self.dms {
+            for u in crate::ui::inbox::dm_recipients(self, dm) {
+                keep_users.insert(u);
+            }
+        }
+        for ch_msgs in self.messages.values() {
+            for m in &ch_msgs.msgs {
+                keep_users.insert(m.author);
+                if let Some((uid, _, _)) = &m.reply_preview {
+                    keep_users.insert(*uid);
+                }
+                if let Some(r) = &m.reply_ref {
+                    keep_users.insert(r.author);
+                }
+            }
+        }
+        for ch in self.channels.values() {
+            for &u in &ch.voice_users {
+                keep_users.insert(u);
+            }
+        }
+        if let Some(p) = &self.people.popout {
+            keep_users.insert(p.user);
+        }
+        if let Some(u) = self.people.modal {
+            keep_users.insert(u);
+        }
+        for &g in &keep_guilds {
+            if let Some(ms) = self.members.get(&g) {
+                for m in ms {
+                    keep_users.insert(m.user);
+                }
+            }
+        }
+
+        let before_members = self.members.len();
+        self.members.retain(|g, _| keep_guilds.contains(g));
+        if self.members.len() != before_members {
+            self.members.shrink_to_fit();
+        }
+
+        if self.users.len() > MAX_UI_USERS {
+            let excess = self.users.len() - MAX_UI_USERS;
+            let drop_ids: Vec<Id> = self.users.keys().copied().filter(|u| !keep_users.contains(u)).take(excess).collect();
+            for u in drop_ids {
+                self.users.remove(&u);
+            }
+            self.users.shrink_to_fit();
+        }
+
+        if self.presences.len() > MAX_UI_PRESENCES {
+            let excess = self.presences.len() - MAX_UI_PRESENCES;
+            let drop_ids: Vec<Id> = self.presences.keys().copied().filter(|u| !keep_users.contains(u)).take(excess).collect();
+            for u in drop_ids {
+                self.presences.remove(&u);
+            }
+            self.presences.shrink_to_fit();
+        }
+
+        self.people.prune(&keep_users, &keep_guilds);
+        let keep_vec: Vec<Id> = keep_guilds.into_iter().collect();
+        self.backend.prune_cold_caches(&keep_vec);
     }
 
     pub(crate) fn guild_target(&self, guild: Option<Id>) -> Option<Id> {

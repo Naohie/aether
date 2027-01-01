@@ -41,6 +41,34 @@ thread_local! {
     static USED: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
     static RENDERED: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
     static KEPT: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+    static RENDER_STACK: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+    static CHILDREN: RefCell<std::collections::HashMap<EntityId, Vec<EntityId>>> = RefCell::new(std::collections::HashMap::new());
+}
+
+struct RenderScope;
+
+impl Drop for RenderScope {
+    fn drop(&mut self) {
+        RENDER_STACK.with_borrow_mut(|s| {
+            s.pop();
+        });
+    }
+}
+
+fn record_used(id: EntityId) {
+    USED.with_borrow_mut(|u| {
+        if !u.contains(&id) {
+            u.push(id);
+        }
+    });
+    if let Some(parent) = RENDER_STACK.with_borrow(|s| s.last().copied()) {
+        CHILDREN.with_borrow_mut(|c| {
+            let list = c.entry(parent).or_default();
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        });
+    }
 }
 
 fn region(app: &Entity<PhoenixApp>, kind: Kind, cx: &mut Context<PhoenixApp>) -> Entity<Region> {
@@ -103,8 +131,7 @@ impl Regions {
     }
 
     pub fn composer(&self) -> AnyElement {
-        let id = self.composer.entity_id();
-        USED.with_borrow_mut(|u| u.push(id));
+        record_used(self.composer.entity_id());
         self.composer.clone().cached_fit(fit_style(StyleRefinement::default())).into_any_element()
     }
 
@@ -116,8 +143,7 @@ impl Regions {
         if phoenix_chat_ui::bobor::zen_mode() {
             return div().into_any_element();
         }
-        let id = self.panels.entity_id();
-        USED.with_borrow_mut(|u| u.push(id));
+        record_used(self.panels.entity_id());
         crate::ui::sidebar::panels_frame(div())
             .child(self.panels.clone().cached_fit(fit_style(StyleRefinement::default())))
             .into_any_element()
@@ -133,14 +159,28 @@ fn fit_style<S: Styled>(s: S) -> S {
 }
 
 fn place(view: &Entity<Region>, style: StyleRefinement) -> AnyElement {
-    let id = view.entity_id();
-    USED.with_borrow_mut(|u| u.push(id));
+    record_used(view.entity_id());
     view.clone().cached(style).into_any_element()
 }
 
 pub fn begin_frame() -> bool {
-    let full = USED.with_borrow(|u| RENDERED.with_borrow(|r| u.iter().all(|id| r.contains(id))));
-    USED.with_borrow_mut(|u| KEPT.with_borrow_mut(|k| std::mem::swap(u, k)));
+    let mut expanded = USED.with_borrow(|u| u.clone());
+    CHILDREN.with_borrow(|children| {
+        let mut i = 0;
+        while i < expanded.len() {
+            let parent = expanded[i];
+            if let Some(kids) = children.get(&parent) {
+                for &kid in kids {
+                    if !expanded.contains(&kid) {
+                        expanded.push(kid);
+                    }
+                }
+            }
+            i += 1;
+        }
+    });
+    let full = RENDERED.with_borrow(|r| expanded.iter().all(|id| r.contains(id)));
+    KEPT.with_borrow_mut(|k| *k = expanded);
     USED.with_borrow_mut(|u| u.clear());
     RENDERED.with_borrow_mut(|r| r.clear());
     full
@@ -180,6 +220,13 @@ pub fn kept(view: EntityId) -> bool {
 impl Render for Region {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = cx.entity_id();
+        CHILDREN.with_borrow_mut(|c| {
+            if let Some(v) = c.get_mut(&id) {
+                v.clear();
+            }
+        });
+        RENDER_STACK.with_borrow_mut(|s| s.push(id));
+        let _scope = RenderScope;
         RENDERED.with_borrow_mut(|r| r.push(id));
         crate::ui::chat::selection::begin_view(id);
         crate::ui::context_menu::begin_view(id);
@@ -436,5 +483,68 @@ mod tests {
         let pending = draw_frame(window, cx);
         assert_eq!(renders.get(), after_scale, "clean redraw after scale change must hit cache");
         assert_eq!(pending, 0);
+    }
+
+    struct Leaf {
+        marker: u32,
+    }
+    impl Render for Leaf {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let _ = self.marker;
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn nested_cached_region_stays_kept_across_root_redraws(cx: &mut gpui::TestAppContext) {
+        let pane = cx.new(|_| Leaf { marker: 1 }).entity_id();
+        let messages = cx.new(|_| Leaf { marker: 2 }).entity_id();
+
+        CHILDREN.with_borrow_mut(|c| c.clear());
+        USED.with_borrow_mut(|u| u.clear());
+        RENDERED.with_borrow_mut(|r| r.clear());
+        KEPT.with_borrow_mut(|k| k.clear());
+
+        // Frame 1: root places pane, pane renders and places messages.
+        record_used(pane);
+        {
+            CHILDREN.with_borrow_mut(|c| {
+                if let Some(v) = c.get_mut(&pane) {
+                    v.clear();
+                }
+            });
+            RENDER_STACK.with_borrow_mut(|s| s.push(pane));
+            let _scope = RenderScope;
+            RENDERED.with_borrow_mut(|r| r.push(pane));
+            record_used(messages);
+        }
+        RENDERED.with_borrow_mut(|r| r.push(messages));
+        assert!(begin_frame(), "frame 1 rendered both pane and messages");
+        assert!(kept(pane));
+        assert!(kept(messages));
+
+        // Frame 2 & 3: root redraws and places pane only; pane hits cache and does not re-render.
+        for frame in 2..=3 {
+            record_used(pane);
+            assert!(!begin_frame(), "frame {frame}: pane was cached");
+            assert!(kept(pane), "frame {frame}: pane stays kept");
+            assert!(kept(messages), "frame {frame}: nested messages region must stay kept");
+        }
+
+        // Frame 4: pane re-renders without placing messages (e.g. switched to call view).
+        record_used(pane);
+        {
+            CHILDREN.with_borrow_mut(|c| {
+                if let Some(v) = c.get_mut(&pane) {
+                    v.clear();
+                }
+            });
+            RENDER_STACK.with_borrow_mut(|s| s.push(pane));
+            let _scope = RenderScope;
+            RENDERED.with_borrow_mut(|r| r.push(pane));
+        }
+        assert!(begin_frame(), "frame 4 rendered pane");
+        assert!(kept(pane));
+        assert!(!kept(messages), "frame 4: messages dropped once pane no longer places it");
     }
 }

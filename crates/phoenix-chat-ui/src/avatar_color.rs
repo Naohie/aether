@@ -1,11 +1,55 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use futures::AsyncReadExt;
 use gpui::{App, AppContext as _};
 
+const MAX_CACHE: usize = 512;
+const MAX_PALETTES: usize = 256;
+const MAX_TINTS: usize = 256;
+
+struct BoundedMap<V> {
+    map: HashMap<String, V>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl<V> BoundedMap<V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    fn insert(&mut self, key: String, val: V) {
+        if !self.map.contains_key(&key) {
+            while self.map.len() >= self.cap
+                && let Some(old) = self.order.pop_front()
+            {
+                self.map.remove(&old);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+        if self.map.capacity() > self.cap * 4 {
+            self.map.shrink_to_fit();
+            self.order.shrink_to_fit();
+        }
+    }
+}
+
 thread_local! {
-    static CACHE: RefCell<HashMap<String, Option<u32>>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<BoundedMap<Option<u32>>> = RefCell::new(BoundedMap::new(MAX_CACHE));
 }
 
 fn sample_url(avatar: &str) -> Option<String> {
@@ -70,8 +114,8 @@ pub fn dominant_png(bytes: &[u8]) -> Option<u32> {
 }
 
 thread_local! {
-    static PALETTES: RefCell<HashMap<String, Option<Vec<[u8; 3]>>>> = RefCell::new(HashMap::new());
-    static TINTS: RefCell<HashMap<String, Option<[u8; 3]>>> = RefCell::new(HashMap::new());
+    static PALETTES: RefCell<BoundedMap<Option<Vec<[u8; 3]>>>> = RefCell::new(BoundedMap::new(MAX_PALETTES));
+    static TINTS: RefCell<BoundedMap<Option<[u8; 3]>>> = RefCell::new(BoundedMap::new(MAX_TINTS));
 }
 
 pub fn sampled_pixels(bytes: &[u8]) -> Option<Vec<[u8; 3]>> {

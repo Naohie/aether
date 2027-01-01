@@ -6,18 +6,38 @@ pub(super) struct Match {
     pub len: usize,
 }
 
-static TITLES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(String, String), String>>> = std::sync::LazyLock::new(Default::default);
+const MAX_TITLES: usize = 512;
+
+#[derive(Default)]
+struct TitleCache {
+    map: std::collections::HashMap<(String, String), String>,
+    order: std::collections::VecDeque<(String, String)>,
+}
+
+static TITLES: std::sync::LazyLock<parking_lot::Mutex<TitleCache>> = std::sync::LazyLock::new(Default::default);
 
 pub(super) fn remember_title(label: &str, url: &str, title: &str) {
+    let key = (label.to_owned(), url.to_owned());
     let mut t = TITLES.lock();
-    if t.len() > 4096 {
-        t.clear();
+    if let Some(v) = t.map.get_mut(&key) {
+        *v = title.to_owned();
+        return;
     }
-    t.insert((label.to_owned(), url.to_owned()), title.to_owned());
+    while t.map.len() >= MAX_TITLES
+        && let Some(old) = t.order.pop_front()
+    {
+        t.map.remove(&old);
+    }
+    t.order.push_back(key.clone());
+    t.map.insert(key, title.to_owned());
+    if t.map.capacity() > MAX_TITLES * 4 {
+        t.map.shrink_to_fit();
+        t.order.shrink_to_fit();
+    }
 }
 
 pub fn title_for(label: &str, url: &str) -> Option<String> {
-    TITLES.lock().get(&(label.to_owned(), url.to_owned())).cloned()
+    TITLES.lock().map.get(&(label.to_owned(), url.to_owned())).cloned()
 }
 
 fn within_limits(s: &str) -> bool {

@@ -68,15 +68,15 @@ async fn refresh(inner: Arc<Inner>, s: Arc<Session>, channel: Id) {
     let res = fetch(&s.rest, channel, None, PAGE).await;
     msg_cache::end_fetch(channel.0);
     let Ok(msgs) = res else { return };
-    msg_cache::put(channel.0, &msgs);
     if old.as_ref().is_some_and(|o| *o != msgs) {
         after_page(&inner, &s, channel, &msgs, true);
     }
     if old.as_ref().is_none_or(|o| *o != msgs) {
         inner.emit(AppEvent::HistoryRefresh { channel, messages: msgs.iter().map(convert::message).collect() });
     }
-    s.cache.insert_messages(sf(channel), msgs);
-    msg_cache::share(channel.0, &s.cache);
+    let shared: Vec<Arc<api::Message>> = msgs.into_iter().map(Arc::new).collect();
+    s.cache.insert_shared_messages(sf(channel), &shared);
+    msg_cache::put_shared(channel.0, shared);
 }
 
 pub(super) fn warm_recent(inner: &Arc<Inner>, s: &Arc<Session>) {
@@ -162,14 +162,12 @@ impl DiscordBackend {
             };
             let msgs = fetch(&s.rest, channel, before, limit).await?;
             after_page(&inner, &s, channel, &msgs, before.is_none());
-            if before.is_none() && limit == PAGE {
-                msg_cache::put(channel.0, &msgs);
-            }
             let out: Vec<Message> = msgs.iter().map(convert::message).collect();
             let page = before.is_none() && limit == PAGE;
-            s.cache.insert_messages(sf(channel), msgs);
+            let shared: Vec<Arc<api::Message>> = msgs.into_iter().map(Arc::new).collect();
+            s.cache.insert_shared_messages(sf(channel), &shared);
             if page {
-                msg_cache::share(channel.0, &s.cache);
+                msg_cache::put_shared(channel.0, shared);
             }
             Ok(out)
         })
@@ -187,7 +185,8 @@ impl DiscordBackend {
             msgs.sort_by_key(|m| m.id);
             after_page(&inner, &s, channel, &msgs, false);
             let out: Vec<Message> = msgs.iter().map(convert::message).collect();
-            s.cache.insert_messages(sf(channel), msgs);
+            let shared: Vec<Arc<api::Message>> = msgs.into_iter().map(Arc::new).collect();
+            s.cache.insert_shared_messages(sf(channel), &shared);
             Ok(out)
         })
     }

@@ -1,14 +1,23 @@
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use gpui::{
-    AnyElement, Bounds, Corners, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder, Styled,
-    StyledImage, Window, canvas, div, fill, img, point, px, size,
+    AnyElement, App, Bounds, Corners, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder,
+    RenderImage, Styled, StyledImage, Window, canvas, div, fill, img, point, px, size,
 };
 use image::imageops::FilterType;
 use phoenix_backend::types::local_prefs::{LiveWallpaperMode, LocalPrefs};
+
+static WALLPAPER_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub fn cached_wallpaper_bytes() -> u64 {
+    WALLPAPER_BYTES.load(Ordering::Relaxed)
+}
 
 const REZE_DUSK_COUNT: usize = 38;
 const REZE_SNOW_COUNT: usize = 68;
@@ -202,6 +211,8 @@ fn compute_palette_from_rgb(pixels: &[(u8, u8, u8)]) -> (u32, [u32; 6]) {
     (accent, surfaces)
 }
 
+static SCALED_SRC_MAP: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
+
 pub fn extract_and_apply_palette(path: &str) {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -213,7 +224,16 @@ pub fn extract_and_apply_palette(path: &str) {
             return;
         }
     }
-    let Ok(img) = image::open(trimmed) else {
+    let preferred = SCALED_SRC_MAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(src, p)| src == trimmed && p.is_file())
+        .map(|(_, p)| p.clone());
+    let img = preferred
+        .and_then(|p| image::open(p).ok())
+        .or_else(|| image::open(trimmed).ok());
+    let Some(img) = img else {
         return;
     };
     let small = img.resize_exact(32, 18, FilterType::Triangle).to_rgb8();
@@ -662,7 +682,172 @@ pub fn effective_live_mode(prefs: &LocalPrefs) -> LiveWallpaperMode {
         .unwrap_or(prefs.live_wallpaper)
 }
 
-pub fn backdrop(prefs: &LocalPrefs, _window: &Window) -> Option<AnyElement> {
+fn is_gif_path(s: &str) -> bool {
+    Path::new(s).extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+}
+
+pub fn bucket_target_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 1.0 { scale } else { 1.0 };
+    let phys_w = (width.max(1.0) * scale).ceil() as u32;
+    let phys_h = (height.max(1.0) * scale).ceil() as u32;
+    let bucket = |v: u32| v.clamp(256, 7680).div_ceil(128) * 128;
+    (bucket(phys_w), bucket(phys_h))
+}
+
+/// Returns `(scaled_w, scaled_h, crop_w, crop_h)` for `ObjectFit::Cover` without upscaling.
+pub fn compute_cover_size(src_w: u32, src_h: u32, target_w: u32, target_h: u32) -> (u32, u32, u32, u32) {
+    if src_w == 0 || src_h == 0 || target_w == 0 || target_h == 0 {
+        return (src_w, src_h, src_w, src_h);
+    }
+    let scale = (target_w as f64 / src_w as f64).max(target_h as f64 / src_h as f64);
+    if scale >= 1.0 {
+        return (src_w, src_h, src_w, src_h);
+    }
+    let scaled_w = ((src_w as f64 * scale).round() as u32).clamp(1, src_w);
+    let scaled_h = ((src_h as f64 * scale).round() as u32).clamp(1, src_h);
+    let crop_w = scaled_w.min(target_w.max(1));
+    let crop_h = scaled_h.min(target_h.max(1));
+    (scaled_w, scaled_h, crop_w, crop_h)
+}
+
+fn scaled_cache_dir() -> Option<PathBuf> {
+    Some(phoenix_base::paths::cache_dir()?.join("wallpaper_scaled"))
+}
+
+fn trim_scaled_cache(dir: &Path) {
+    let mut entries: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
+                Some((e.metadata().ok()?.modified().ok()?, path))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if entries.len() <= 4 {
+        return;
+    }
+    entries.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    for (_, p) in entries.into_iter().skip(4) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn scaled_cache_path(path: &Path, crop_w: u32, crop_h: u32) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let mut h = DefaultHasher::new();
+    path.to_string_lossy().hash(&mut h);
+    meta.len().hash(&mut h);
+    mtime.hash(&mut h);
+    crop_w.hash(&mut h);
+    crop_h.hash(&mut h);
+    Some(scaled_cache_dir()?.join(format!("{:016x}_{crop_w}x{crop_h}.png", h.finish())))
+}
+
+/// Decodes `path`, cover-scales without upscaling, center-crops, and converts RGBA -> BGRA for GPUI.
+pub fn downscale_cover_bgra(path: &Path, target_w: u32, target_h: u32, use_disk_cache: bool) -> Option<(image::RgbaImage, Option<PathBuf>)> {
+    let (orig_w, orig_h) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    let (scaled_w, scaled_h, crop_w, crop_h) = compute_cover_size(orig_w, orig_h, target_w, target_h);
+    let was_scaled = scaled_w != orig_w || scaled_h != orig_h || crop_w != orig_w || crop_h != orig_h;
+    let disk_path = if use_disk_cache && was_scaled {
+        scaled_cache_path(path, crop_w, crop_h)
+    } else {
+        None
+    };
+
+    let mut rgba = if let Some(ref cached) = disk_path
+        && cached.is_file()
+    {
+        image::open(cached).ok()?.into_rgba8()
+    } else {
+        let src = image::open(path).ok()?.into_rgba8();
+        let resized = if scaled_w != src.width() || scaled_h != src.height() {
+            image::imageops::resize(&src, scaled_w, scaled_h, FilterType::CatmullRom)
+        } else {
+            src
+        };
+        let out = if crop_w < resized.width() || crop_h < resized.height() {
+            let x = (resized.width() - crop_w) / 2;
+            let y = (resized.height() - crop_h) / 2;
+            image::imageops::crop_imm(&resized, x, y, crop_w, crop_h).to_image()
+        } else {
+            resized
+        };
+        if let Some(ref cached) = disk_path
+            && let Some(dir) = cached.parent()
+        {
+            let _ = std::fs::create_dir_all(dir);
+            let tmp = cached.with_extension("png.tmp");
+            if out.save_with_format(&tmp, image::ImageFormat::Png).is_ok() {
+                if std::fs::rename(&tmp, cached).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                } else {
+                    trim_scaled_cache(dir);
+                }
+            }
+        }
+        out
+    };
+
+    // GPUI RenderImage expects BGRA pixel order.
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Some((rgba, disk_path.filter(|p| p.is_file())))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct WallpaperKey {
+    path: String,
+    target_w: u32,
+    target_h: u32,
+}
+
+#[derive(Default)]
+struct WallpaperCache {
+    key: Option<WallpaperKey>,
+    image: Option<Arc<RenderImage>>,
+    loading: Option<WallpaperKey>,
+    failed: Option<WallpaperKey>,
+    pending_drop: Vec<Arc<RenderImage>>,
+}
+
+thread_local! {
+    static WALLPAPER_CACHE: RefCell<WallpaperCache> = RefCell::new(WallpaperCache::default());
+}
+
+fn flush_pending_drops(window: &mut Window, cx: &mut App) {
+    let drops = WALLPAPER_CACHE.with_borrow_mut(|c| std::mem::take(&mut c.pending_drop));
+    for old in drops {
+        window.defer(cx, move |w, cx| cx.drop_image(old, Some(w)));
+    }
+}
+
+fn clear_wallpaper_cache(window: &mut Window, cx: &mut App) {
+    let old = WALLPAPER_CACHE.with_borrow_mut(|c| {
+        c.key = None;
+        c.loading = None;
+        c.failed = None;
+        c.image.take()
+    });
+    WALLPAPER_BYTES.store(0, Ordering::Relaxed);
+    if let Some(img) = old {
+        window.defer(cx, move |w, cx| cx.drop_image(img, Some(w)));
+    }
+    flush_pending_drops(window, cx);
+}
+
+pub fn backdrop(prefs: &LocalPrefs, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    flush_pending_drops(window, cx);
     let active_theme = prefs
         .bobor
         .active_custom_theme
@@ -673,19 +858,86 @@ pub fn backdrop(prefs: &LocalPrefs, _window: &Window) -> Option<AnyElement> {
         .and_then(|t| t.wallpaper.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let path = theme_wp.or_else(|| prefs.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+    let Some(path) = theme_wp.or_else(|| prefs.wallpaper_image.as_deref().map(str::trim).filter(|s| !s.is_empty())) else {
+        clear_wallpaper_cache(window, cx);
+        return None;
+    };
     let opacity = active_theme
         .as_ref()
         .and_then(|t| t.wallpaper_opacity)
         .unwrap_or(prefs.wallpaper_opacity)
         .clamp(0.10, 1.00);
     let image = if is_http_url(path) {
+        clear_wallpaper_cache(window, cx);
         img(gpui::SharedUri::from(path.to_owned()))
-    } else {
-        if !file_exists_cached(path) {
-            return None;
-        }
+    } else if !file_exists_cached(path) {
+        clear_wallpaper_cache(window, cx);
+        return None;
+    } else if is_gif_path(path) {
+        clear_wallpaper_cache(window, cx);
         img(PathBuf::from(path))
+    } else {
+        let vp = window.viewport_size();
+        let (target_w, target_h) = bucket_target_size(f32::from(vp.width), f32::from(vp.height), window.scale_factor());
+        let wanted = WallpaperKey {
+            path: path.to_owned(),
+            target_w,
+            target_h,
+        };
+        let (shown, should_spawn) = WALLPAPER_CACHE.with_borrow_mut(|c| {
+            let exact = c.key.as_ref() == Some(&wanted);
+            let shown = if exact || c.key.as_ref().is_some_and(|k| k.path == wanted.path) {
+                c.image.clone()
+            } else {
+                None
+            };
+            let is_failed = c.failed.as_ref() == Some(&wanted);
+            let should_spawn = !exact && !is_failed && c.loading.as_ref() != Some(&wanted);
+            if should_spawn {
+                c.failed = None;
+                c.loading = Some(wanted.clone());
+            }
+            (shown, should_spawn)
+        });
+        if should_spawn {
+            let src_path = PathBuf::from(path);
+            let key_done = wanted.clone();
+            cx.spawn(async move |cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { downscale_cover_bgra(&src_path, key_done.target_w, key_done.target_h, true) })
+                    .await;
+                cx.update(|cx| {
+                    let applied = WALLPAPER_CACHE.with_borrow_mut(|c| {
+                        if c.loading.as_ref() != Some(&wanted) {
+                            return false;
+                        }
+                        c.loading = None;
+                        let Some((rgba, disk_path)) = loaded else {
+                            c.failed = Some(wanted.clone());
+                            return false;
+                        };
+                        c.failed = None;
+                        let bytes = (rgba.width() as u64) * (rgba.height() as u64) * 4;
+                        if let Some(p) = disk_path {
+                            *SCALED_SRC_MAP.lock().unwrap_or_else(|e| e.into_inner()) = Some((wanted.path.clone(), p));
+                        }
+                        let next = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+                        if let Some(prev) = c.image.replace(next) {
+                            c.pending_drop.push(prev);
+                        }
+                        c.key = Some(wanted.clone());
+                        WALLPAPER_BYTES.store(bytes, Ordering::Relaxed);
+                        true
+                    });
+                    if applied {
+                        cx.refresh_windows();
+                    }
+                });
+            })
+            .detach();
+        }
+        img(shown?)
     };
     Some(
         div()
@@ -1193,5 +1445,31 @@ mod tests {
     fn extract_and_apply_palette_ignores_missing_path() {
         extract_and_apply_palette("");
         extract_and_apply_palette("Z:/definitely/does/not/exist/wallpaper.jpg");
+    }
+
+    #[test]
+    fn cover_size_downscales_4k_and_never_upscales_small() {
+        assert_eq!(compute_cover_size(3840, 2160, 1920, 1080), (1920, 1080, 1920, 1080));
+        // Ultrawide source covers 1920x1080 height and center-crops extra horizontal bleed.
+        assert_eq!(compute_cover_size(3840, 1600, 1920, 1080), (2592, 1080, 1920, 1080));
+        // Portrait source covers 1920x1080 width and center-crops extra vertical bleed.
+        assert_eq!(compute_cover_size(2160, 3840, 1920, 1080), (1920, 3413, 1920, 1080));
+        // Small source is never upscaled.
+        assert_eq!(compute_cover_size(800, 600, 1920, 1080), (800, 600, 800, 600));
+        assert_eq!(bucket_target_size(1920.0, 1080.0, 1.0), (1920, 1152));
+    }
+
+    #[test]
+    fn downscale_to_bgra_swaps_red_and_blue() {
+        let tmp = std::env::temp_dir().join(format!("aether_wp_bgra_test_{}.png", std::process::id()));
+        let img = image::RgbaImage::from_pixel(128, 128, image::Rgba([200, 100, 50, 255]));
+        img.save(&tmp).expect("save temp wallpaper");
+
+        let (bgra, disk_path) = downscale_cover_bgra(&tmp, 64, 64, false).expect("downscale");
+        assert_eq!(disk_path, None);
+        assert_eq!((bgra.width(), bgra.height()), (64, 64));
+        assert_eq!(bgra.get_pixel(32, 32).0, [50, 100, 200, 255]);
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }
