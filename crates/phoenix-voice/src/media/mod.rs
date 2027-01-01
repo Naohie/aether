@@ -3,12 +3,14 @@ pub mod camera;
 pub mod desktop;
 pub mod ffmpeg;
 pub mod mock;
+pub mod mp4_mux;
 pub mod testsrc;
 #[cfg(feature = "opus")]
 pub mod opus;
 #[cfg(feature = "opus")]
 pub mod soundshare;
 pub mod video;
+pub mod yuv;
 
 use crate::codec::{Codec, VideoEncoderConfig};
 use crate::Result;
